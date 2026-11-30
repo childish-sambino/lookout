@@ -164,6 +164,9 @@ sys.exit(joblog.Job("poll", LOG, title=JOB.title, log_hint=JOB.rel(LOG), push_ap
 - `joblog.rotate(path)` does the same log move for scripts that don't use `Job`.
 - `jsonfile.load(path, default)` and `jsonfile.save(path, obj)` read and write JSON atomically, keeping a file's mode.
 
+A `push` skill for Claude Code sessions is in [skills/push](skills/push/SKILL.md). It covers when to push, the CLI, and adding an
+app. A repo can link it into its own `.claude/skills/`.
+
 ## Keychain items
 
 Secrets live in the login Keychain under the macOS user's account and are never printed:
