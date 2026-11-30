@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lookout"
+version = "0.1.0"
+description = "launchd jobs from a jobs.toml manifest, a local Jobs page, Pushover pushes, and job logs for macOS scripts"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+lookout = "lookout.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"lookout.dashboard" = ["jobs.html", "static/*.css", "static/fonts/*"]
+"lookout._vendor.tomli" = ["LICENSE"]
