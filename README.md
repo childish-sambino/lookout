@@ -89,7 +89,7 @@ command name, so launchd never depends on its PATH to find it.
 Unknown keys are errors, which catches typos. So are duplicate labels, a `config` or `logs` path that is absolute or
 contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field or panel kind.
 
-`about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for a Jobs page that this version doesn't have yet. They're validated and otherwise ignored.
+`about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for [the Jobs page](#the-jobs-page).
 
 ### A worked example
 
@@ -183,7 +183,7 @@ whose push app is missing an item and prints these commands.
 
 ## CLI
 
-Every command except `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
+Every command except `serve` and `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
 directory that has a `jobs.toml`.
 
 | Command | Does |
@@ -193,6 +193,7 @@ directory that has a `jobs.toml`.
 | `lookout install JOB [--off]` | checks, then writes each agent's plist and starts the agents in listed order; `--off` leaves them disabled and unloaded |
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
+| `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 
 `install` checks everything before it touches launchd, so a mistake never stops a running agent. It refuses when:
@@ -201,6 +202,41 @@ directory that has a `jobs.toml`.
 2. an agent's `{python}` is missing (the error names the command that builds the venv);
 3. `push_app` is set and `pushover-user` or `pushover-token-<app>` is missing;
 4. the `preflight` command exits non-zero (it runs from the repo, and its last line goes in the error).
+
+## The Jobs page
+
+A row's State and Schedule follow the job's last listed agent, so list helpers (a model server, a proxy) first: agents start in listed order and stop in reverse.
+
+`lookout serve` serves a page at `http://localhost:8765/jobs` with every job from every `jobs.toml` it finds: an
+on/off switch, launchd's state for each agent, the tail of its logs, and its settings.
+
+```sh
+.venv/bin/lookout serve --scan ~/Workspace --repo ~/elsewhere/repo --port 8765
+```
+
+`--scan DIR` reads `DIR/*/jobs.toml`, one level down, in folder-name order. `--repo DIR` names a repo outright. Both
+repeat. Scanning skips linked git worktrees (a `.git` file instead of a folder), so a branch's copy of a manifest
+never shows beside the real one. Everything is read again on every request, so an edit to a `jobs.toml` shows on the
+next refresh. A manifest that doesn't load becomes one error row, with the error as its log, and the jobs beside it
+still show. To keep the page running, declare it as a job in one repo's `jobs.toml` (`command = ["{python}", "-I",
+"-m", "lookout", "serve", "--scan", "{repo}/.."]`, `keep_alive = true`, `hidden = true`) and `lookout install` it.
+
+A job is addressed as `<repo folder>/<job id>`, so two repos can both have a job called `poll`. The page's
+power switch runs the same code as `lookout on` and `lookout off`, including `after_off`.
+
+**Settings.** A job with `config` and `sections` gets a Settings panel. Each field's `path` is a dotted path into
+the config JSON, and a missing key shows the field's `default`. Saving checks every edited value first and writes
+nothing if one fails: `bool` takes a yes or no, `int` a whole number, `float` a number, and `list` one entry per line.
+`int` and `float` fields must be at least `min` (0 when not set) and at most `max`. The write is atomic and keeps every
+other key in the file, including ones changed since the page loaded.
+
+**Panels.** `[panels.<id>]` with `kind = "blockyard"` adds a Minecraft card that switches worlds through a
+Blockyard launcher, the panel's `command`. The page runs its
+`status --json`, `up`, `down`, and `down --cancel`. When more than one manifest declares one, the first found is used,
+and with none the card doesn't appear.
+
+The server answers only to `localhost` and `127.0.0.1` on its own port, and a change (power, settings, worlds) needs
+the page's `X-Jobs: 1` header, so another site can't send one, even through a rebound hostname.
 
 ## Tests
 

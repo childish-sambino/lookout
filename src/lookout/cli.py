@@ -1,14 +1,15 @@
-"""The lookout command: list, check, install, uninstall, on, off, and push.
+"""The lookout command: list, check, install, uninstall, on, off, serve, and push.
 
     .venv/bin/lookout list                  each job in the repo's jobs.toml, on or off, with launchd's state
     .venv/bin/lookout check                 validate jobs.toml and the files it names
     .venv/bin/lookout install JOB [--off]   write the job's plists and start its agents (--off leaves them off)
     .venv/bin/lookout uninstall JOB         stop the job's agents and remove their plists
     .venv/bin/lookout on JOB | off JOB      switch an installed job's agents on or off
+    .venv/bin/lookout serve --scan DIR      the Jobs page for every jobs.toml under DIR (--repo DIR, --port N)
     .venv/bin/lookout push --title T --message M --app NAME
 
-Every command except push takes --repo DIR; without it, the repo is the nearest folder at or above the working
-directory that has a jobs.toml.
+Every command except serve and push takes --repo DIR; without it, the repo is the nearest folder at or above the
+working directory that has a jobs.toml.
 """
 
 import argparse
@@ -17,6 +18,7 @@ import sys
 from pathlib import Path
 
 from lookout import agents, joblog, keychain, manifest, push
+from lookout.dashboard import server
 
 log = joblog.get("cli")
 
@@ -144,6 +146,7 @@ def build_parser():
         p = sub.add_parser(name, parents=[common], help=f"switch an installed job {name}")
         p.add_argument("job")
         p.set_defaults(run=cmd_switch)
+    sub.add_parser("serve", help="serve the Jobs page (lookout serve --help)", add_help=False)
     sub.add_parser("push", help="send a Pushover notification (lookout push --help)", add_help=False)
     return parser
 
@@ -152,6 +155,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv and argv[0] == "push":  # its own flags, so argparse here never sees them
         return push.main(argv[1:])
+    if argv and argv[0] == "serve":
+        return server.main(argv[1:])
     args = build_parser().parse_args(argv)
     try:
         return args.run(args)

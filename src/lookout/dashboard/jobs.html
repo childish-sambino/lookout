@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1f3a7a">
+<title>Jobs</title>
+<link rel="preload" href="/static/fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/ui.css">
+<style>
+  main { padding: 12px 24px 32px; }
+  .titlebar { max-width: 1248px; }
+  table.jobs { width: 100%; max-width: 1200px; border-collapse: collapse; background: var(--panel); border-radius: 3px; }
+  .jobs th { text-align: left; font-size: 13px; font-weight: 600; color: var(--dim); padding: 12px 12px 10px; border-bottom: 1px solid var(--line); }
+  .jobs td { padding: 11px 12px; border-top: 1px solid var(--line); vertical-align: middle; }
+  .jobs tbody:first-of-type tr:first-child td { border-top: 0; }
+  .jobs td.sw { width: 66px; padding-right: 0; }
+  .jobs .name { font-weight: 650; font-size: 16px; }
+  .jobs td a.ext { font-size: 14px; margin-left: 12px; white-space: nowrap; }
+  /* The worlds sit in a tinted band under Minecraft, indented switch and all. */
+  .jobs #minecraft tr.world td { background: var(--ground); padding-top: 7px; padding-bottom: 7px; border-top-color: #3d4149; }
+  .jobs tr.world td.sw { padding-left: 30px; width: 84px; }
+  .jobs tr.world .name { display: block; font-weight: 400; font-size: 15px; }
+  .jobs tr.world .name a { color: var(--bone); text-decoration-color: #80868f; }
+  .jobs tr.world .name a:hover { text-decoration-color: currentColor; }
+  .jobs td.statecell button { margin-left: 10px; padding: 3px 10px; font-size: 14px; }
+  .jobs td.statecell, .jobs td.sched, .jobs td.last { white-space: nowrap; }
+  .jobs th.job { width: 36%; }
+  .jobs td.acts { text-align: right; white-space: nowrap; }
+  .jobs td.acts button { margin-left: 6px; padding: 4px 10px; font-size: 14px; }
+  .jobs td.acts button[aria-expanded="true"] { background: #4a505b; }
+  .jobs .unsaved { font-weight: 700; }
+  .jobs tr.detail td { background: #2f3239; padding: 14px 18px 18px; border-top: 0; }
+  .about { margin: 0 0 10px; max-width: 80ch; }
+  dl.agents { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 18px; margin: 0 0 8px; font-size: 14px; }
+  dl.agents dt { font-family: var(--mono); font-size: 13px; color: var(--dim); }
+  dl.agents dd { margin: 0; }
+  form.settings { max-width: 1000px; }
+  fieldset { border: 0; padding: 0; margin: 0 0 18px; }
+  legend { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 4px; }
+  .note { color: var(--dim); font-size: 14px; margin: 0 0 10px; }
+  .note.bad { color: var(--redstone); }
+  .checks { display: flex; flex-wrap: wrap; gap: 10px 24px; margin-bottom: 12px; }
+  .checks label { display: flex; gap: 8px; align-items: center; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 18px; align-items: start; }
+  label.f { display: flex; flex-direction: column; gap: 4px; }
+  label.f.wide { grid-column: 1 / -1; }
+  label.f .muted { font-size: 13px; }
+  textarea { min-height: 140px; font-family: var(--mono); font-size: 13px; resize: vertical; }
+  input.dirty, textarea.dirty { border: 1px dashed var(--bone); }
+  .savebar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .savebar button[type=submit] { font-weight: 700; }
+  .savebar .err { color: var(--redstone); }
+  @media (max-width: 760px) {
+    main { padding: 12px 12px 24px; }
+    .jobs th.sched, .jobs td.sched, .jobs th.last, .jobs td.last { display: none; }
+    .jobs th, .jobs td { padding-left: 8px; padding-right: 8px; }
+    .jobs tr.world td.sw { padding-left: 16px; }
+  }
+</style>
+</head>
+<body>
+<header class="rail"><nav class="tabs" id="tabs" aria-label="Pages"><a href="/jobs" aria-current="page">Jobs</a></nav></header>
+<div class="titlebar"><h1>Jobs</h1><span class="spacer"></span><span class="muted" id="updated"></span></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<main>
+  <table class="jobs">
+    <thead><tr><th class="sw"><span class="sr">On or off</span></th><th class="job">Job</th><th>State</th><th class="sched">Schedule</th>
+      <th class="last">Last activity</th><th class="acts"><span class="sr">Details</span></th></tr></thead>
+    <tbody id="minecraft"></tbody>
+  </table>
+</main>
+<script>
+const $ = (sel, root = document) => root.querySelector(sel);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v; else if (k === "text") n.textContent = v; else n.setAttribute(k, v);
+  }
+  for (const k of kids) if (k != null) n.append(k);
+  return n;
+};
+const plain = (title) => String(title || "").replace(/§./g, "");
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const and = (list) => list.length === 1 ? list[0] : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
+
+function toast(msg, bad) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => (t.className = bad ? "bad" : ""), bad ? 6000 : 2500);
+}
+
+async function post(path, body) {
+  let r;
+  try {
+    r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Jobs": "1" },
+                            body: JSON.stringify(body) });
+  } catch {
+    return { ok: false, error: "couldn't reach the Jobs server (it may be restarting); try again" };
+  }
+  try { return await r.json(); } catch { return { ok: false, error: `the Jobs server answered with an error (HTTP ${r.status}); try again` }; }
+}
+
+function ago(ts) {
+  if (!ts) return "never";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} days ago`;
+}
+
+function every(a) {
+  if (a.keep_alive) return "Runs continuously while on";
+  if (!a.interval_s) return "";
+  return a.interval_s % 60 ? `Every ${a.interval_s} s` : `Every ${a.interval_s / 60} min`;
+}
+
+function state(cls, text) { return el("span", { class: `state ${cls}`, text }); }
+
+function switchCell(label) {
+  const sw = el("input", { type: "checkbox", role: "switch", "aria-label": label });
+  return { sw, td: el("td", { class: "sw" }, el("label", { class: "switch" }, sw, el("span"))) };
+}
+
+// A Settings or Log button that opens a full-width row under its job.
+function disclosure(text, row) {
+  const b = el("button", { type: "button", "aria-expanded": "false", text });
+  b.onclick = () => {
+    const open = row.hidden;
+    row.hidden = !open;
+    b.setAttribute("aria-expanded", String(open));
+  };
+  return b;
+}
+
+function keepScrolled(pre, lines) {
+  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+  pre.textContent = lines.join("\n") || "(empty)";
+  if (atBottom) pre.scrollTop = pre.scrollHeight;
+}
+
+// --- Minecraft: a row for every world under one all-worlds switch ------------------------------
+
+const mc = { rows: {} };
+
+function worldState(w) {
+  if (w.busy === "stopping" && w.cancellable) {
+    const b = el("button", { type: "button", text: "Cancel stop" });
+    b.onclick = async () => {
+      b.disabled = true;
+      const r = await post("/api/jobs/minecraft", { name: w.name, cancel: true });
+      toast(r.ok ? `${plain(w.title)} is staying up` : r.error, !r.ok);
+      minecraftTick();
+    };
+    return [state("busy", "Stopping…"), b];
+  }
+  if (w.busy) return state("busy", w.busy === "starting" ? "Starting…" : "Stopping…");
+  if (w.failed) return state("bad", w.failed);
+  if (w.error) return state("bad", "Settings can't be read");
+  if (!w.running) return state("", "Off");
+  return state("on", w.online.length ? `${and(w.online)} playing` : "On, nobody playing");
+}
+
+// target is { name } for one world or { all: true } for every world.
+async function switchWorlds(target, sw, on) {
+  sw.disabled = true;
+  let r = await post("/api/jobs/minecraft", { ...target, on });
+  if (!r.ok && r.online && confirm(`${r.error}. Press OK to warn them in game and stop in 30 seconds.`)) {
+    r = await post("/api/jobs/minecraft", { ...target, on: false, force: true });
+  }
+  sw.disabled = false;
+  if (r.ok) updateMinecraft(r.minecraft);
+  else { if (!r.online) toast(r.error || "couldn't change it", true); minecraftTick(); }
+}
+
+function minecraftRows() {
+  const body = $("#minecraft");
+  const { sw, td } = switchCell("Start or stop every world");
+  mc.all = sw;
+  // Mixed (some on) shows as indeterminate; flipping it from there starts the rest, and from all-on stops them all.
+  sw.addEventListener("change", () => switchWorlds({ all: true }, sw, sw.checked));
+  mc.allState = el("td");
+  mc.log = el("pre");
+  mc.logPath = el("p", { class: "note" });
+  mc.logRow = el("tr", { class: "detail", hidden: "" }, el("td", { colspan: "6" },
+    el("p", { class: "about", text: "Blockyard (minecraft/mc) runs the worlds. Each world runs its own server in Docker, and one that's off stays off after a restart. " +
+      "Stopping saves a snapshot when anyone has played since the last one, and the last world to stop takes the LAN " +
+      "relay with it. A world with players on asks first, then warns them in game for 30 seconds." }), mc.logPath, mc.log));
+  const logBtn = disclosure("Log", mc.logRow);
+  mc.open = el("a", { class: "ext", target: "_blank", rel: "noopener", text: "Open dashboard", hidden: "" });
+  mc.head = el("tr", {}, td, el("td", {}, el("span", { class: "name", text: "Minecraft" }), mc.open), mc.allState,
+    el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }, logBtn));
+  body.append(mc.head, mc.logRow);
+}
+
+function updateMinecraft(data) {
+  if (!mc.head) minecraftRows();
+  clearTimeout(mc.next);
+  if (data.error) {  // Blockyard didn't answer: show why on the Minecraft row and try again
+    mc.allState.replaceChildren(state("bad", data.error));
+    mc.next = setTimeout(minecraftTick, 10000);
+    return;
+  }
+  mc.open.href = data.dashboard;
+  mc.open.hidden = !data.dashboard;
+  for (const w of data.worlds) {
+    let row = mc.rows[w.name];
+    if (!row) {
+      const { sw, td } = switchCell(`Start or stop ${plain(w.title)}`);
+      row = mc.rows[w.name] = { sw, stateCell: el("td", { class: "statecell" }) };
+      sw.addEventListener("change", () => switchWorlds({ name: w.name }, sw, sw.checked));
+      row.tr = el("tr", { class: "world" }, td,
+        el("td", {}, el("span", { class: "name" }, el("a", { href: new URL(`?w=${encodeURIComponent(w.name)}`, data.dashboard).href, text: plain(w.title) }))),
+        row.stateCell, el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }));
+      mc.logRow.before(row.tr);
+    }
+    if (!row.sw.disabled) row.sw.checked = w.busy ? w.busy === "starting" : w.running;
+    row.sw.disabled = !!w.busy;
+    row.stateCell.replaceChildren(...[worldState(w)].flat());
+  }
+  const on = data.worlds.filter((w) => (w.busy ? w.busy === "starting" : w.running)).length;
+  if (!mc.all.disabled) {
+    mc.all.checked = on === data.worlds.length && on > 0;
+    mc.all.indeterminate = on > 0 && on < data.worlds.length;
+  }
+  mc.all.disabled = data.worlds.some((w) => w.busy);
+  mc.allState.replaceChildren(state(on ? "on" : "", `${on} of ${plural(data.worlds.length, "world")} on`));
+  mc.logPath.textContent = `Log ${data.log}`;
+  keepScrolled(mc.log, data.log_tail);
+  mc.next = setTimeout(minecraftTick, data.worlds.some((w) => w.busy) ? 2000 : 10000);
+  stamp();
+}
+
+function stamp() {
+  $("#updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
+}
+
+async function minecraftTick() {
+  try { updateMinecraft(await fetch("/api/jobs/minecraft").then((r) => r.json())); }
+  catch { clearTimeout(mc.next); mc.next = setTimeout(minecraftTick, 10000); }
+}
+
+// --- launchd jobs --------------------------------------------------------------------------
+
+function jobState(job) {
+  if (!job.installed) return state("bad", "Not installed");
+  if (!job.on) return state("", "Off");
+  const failing = job.agents.some((a) => a.last_exit && !["0", "(never exited)"].includes(a.last_exit));
+  if (failing) return state("bad", "On, last run failed");
+  // Agents are listed in start order, helpers first, so the job's own agent is the last one.
+  const main = job.agents[job.agents.length - 1] || {};
+  const s = main.keep_alive ? state("on", main.state === "running" ? "On, running" : "On")
+    : state("on", main.last_exit === "0" ? "On, last run OK" : "On");
+  if (main.runs != null) s.title = plural(main.runs, "run") + " since it was loaded";
+  return s;
+}
+
+function agentLines(job) {
+  const dl = el("dl", { class: "agents" });
+  for (const a of job.agents) {
+    const bits = [];
+    if (!a.installed) bits.push("not installed");
+    else if (a.disabled) bits.push("disabled");
+    else if (!a.loaded) bits.push("not loaded");
+    else {
+      bits.push(a.state === "running" ? `running (pid ${a.pid})` : "idle");
+      if (every(a)) bits.push(every(a).toLowerCase());
+      if (a.runs != null) bits.push(plural(a.runs, "run"));
+      if (a.last_exit) bits.push(a.last_exit === "(never exited)" ? "hasn't exited" : `last exit ${a.last_exit}`);
+    }
+    dl.append(el("dt", { text: a.label }), el("dd", { text: bits.join(", ") }));
+  }
+  return dl;
+}
+
+// Puts an edited input back to what the file says.
+function revert(job, f) {
+  const input = document.getElementById(`${job.id}:${f.path}`);
+  input.classList.remove("dirty");
+  dirty.delete(input);
+  showValue(job, f);
+}
+
+// Inputs the user hasn't touched follow the file; edited ones keep what was typed until saved.
+function showValue(job, f) {
+  const input = document.getElementById(`${job.id}:${f.path}`);
+  if (!input || input.classList.contains("dirty")) return;
+  if (f.kind === "bool") input.checked = !!f.value;
+  else if (f.kind === "list") input.value = (f.value || []).join("\n");
+  else input.value = f.value == null ? "" : String(f.value);
+}
+
+function fieldInput(job, f, markDirty, onRevert) {
+  const id = `${job.id}:${f.path}`;
+  let input;
+  if (f.kind === "bool") {
+    input = el("input", { type: "checkbox", id, name: f.path });
+    input.checked = !!f.value;
+    input.addEventListener("change", () => markDirty(input));
+    return el("label", { for: id }, input, el("span", { text: f.label }));
+  }
+  if (f.kind === "list") {
+    input = el("textarea", { id, name: f.path, spellcheck: "false", autocomplete: "off" });
+    input.value = (f.value || []).join("\n");
+  } else {
+    input = el("input", { type: "number", id, name: f.path, inputmode: "decimal", autocomplete: "off", min: "0",
+                          step: f.kind === "int" ? "1" : "any" });
+    if (f.path.includes("threshold")) input.max = "1";
+    if (f.path === "notify.daily_run_hour") input.max = "23";
+    input.value = f.value == null ? "" : String(f.value);
+  }
+  input.addEventListener("input", () => markDirty(input));
+  input.addEventListener("keydown", (e) => {  // Esc puts the field back to what the file says
+    if (e.key === "Escape" && input.classList.contains("dirty")) { e.preventDefault(); revert(rows[job.id].job, f); onRevert(); }
+  });
+  return el("label", { class: "f" + (f.kind === "list" ? " wide" : ""), for: id },
+    el("span", { text: f.label }), input, f.help ? el("span", { class: "muted", text: f.help }) : null);
+}
+
+const dirty = new Set();  // inputs edited and not yet saved, across every job
+addEventListener("beforeunload", (e) => { if (dirty.size) e.preventDefault(); });
+
+function settingsForm(job, onDirty) {
+  if (job.config_missing) return el("p", { class: "note", text: `${job.config} is missing; set the job up first.` });
+  const form = el("form", { class: "settings" });
+  const markDirty = (input) => { input.classList.add("dirty"); dirty.add(input); onDirty(); };
+  for (const s of job.sections) {
+    const fs = el("fieldset", {}, el("legend", { text: s.title }));
+    if (s.note) fs.append(el("p", { class: "note", text: s.note }));
+    const bools = s.fields.filter((f) => f.kind === "bool"), rest = s.fields.filter((f) => f.kind !== "bool");
+    if (bools.length) fs.append(el("div", { class: "checks" }, ...bools.map((f) => fieldInput(job, f, markDirty, onDirty))));
+    if (rest.length) fs.append(el("div", { class: "grid" }, ...rest.map((f) => fieldInput(job, f, markDirty, onDirty))));
+    form.append(fs);
+  }
+  const save = el("button", { type: "submit", text: "Save settings" });
+  const discard = el("button", { type: "button", text: "Discard changes" });
+  discard.onclick = () => {
+    for (const s of job.sections) for (const f of s.fields) revert(rows[job.id].job, f);
+    err.textContent = "";
+    onDirty();
+  };
+  const err = el("span", { class: "err", role: "alert" });
+  form.append(el("div", { class: "savebar" }, save, discard, el("span", { class: "muted", text: job.config }), err));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const values = {};  // only what was edited, so changes made to the file elsewhere aren't undone
+    const sent = [];
+    for (const s of job.sections) for (const f of s.fields) {
+      const input = document.getElementById(`${job.id}:${f.path}`);
+      if (input.classList.contains("dirty")) {
+        values[f.path] = f.kind === "bool" ? input.checked : input.value;
+        sent.push(input);
+      }
+    }
+    err.textContent = "";
+    if (!Object.keys(values).length) { toast("Nothing changed"); return; }
+    save.disabled = true; save.textContent = "Saving…";
+    const r = await post("/api/jobs/settings", { id: job.id, values });
+    save.disabled = false; save.textContent = "Save settings";
+    if (r.ok) {
+      sent.forEach((n) => { n.classList.remove("dirty"); dirty.delete(n); });  // anything typed during the save stays as typed
+      onDirty();
+      update(r.job);
+      toast(`${job.title} settings saved`);
+    } else err.textContent = r.error || "couldn't save";
+  });
+  return form;
+}
+
+const rows = {};
+
+function render(job) {
+  let c = rows[job.id];
+  if (!c) {
+    const { sw, td } = switchCell(`Turn ${job.title} on or off`);
+    c = rows[job.id] = { sw, stateCell: el("td"), sched: el("td", { class: "sched" }), last: el("td", { class: "last" }) };
+    c.agents = el("div");
+    c.logMeta = el("p", { class: "note" });
+    c.log = el("pre");
+    c.logRow = el("tr", { class: "detail", hidden: "" }, el("td", { colspan: "6" },
+      el("p", { class: "about", text: job.about }), c.agents, c.logMeta, c.log));
+    c.cfgError = el("p", { class: "note bad", hidden: "" });
+    const acts = el("td", { class: "acts" });
+    const body = el("tbody");
+    if (job.sections.length) {
+      c.settingsRow = el("tr", { class: "detail", hidden: "" });
+      const settingsBtn = disclosure("Settings", c.settingsRow);
+      const count = () => {
+        const n = [...dirty].filter((i) => i.id.startsWith(`${job.id}:`)).length;
+        settingsBtn.replaceChildren("Settings", n ? el("span", { class: "unsaved", text: `, ${n} unsaved` }) : "");
+      };
+      c.settingsRow.append(el("td", { colspan: "6" }, c.cfgError, settingsForm(job, count)));
+      acts.append(settingsBtn);
+    }
+    acts.append(disclosure("Log", c.logRow));
+    // A job's own pages only answer while it runs, so their links show only then.
+    c.links = (job.links || []).map((l) => el("a", { class: "ext", href: l.url, target: "_blank", rel: "noopener", text: l.label }));
+    const links = c.links;
+    body.append(el("tr", {}, td, el("td", {}, el("span", { class: "name", text: job.title }), ...links), c.stateCell, c.sched, c.last, acts),
+      ...(c.settingsRow ? [c.settingsRow] : []), c.logRow);
+    $("table.jobs").append(body);
+    sw.addEventListener("change", async () => {
+      sw.disabled = true;
+      const r = await post("/api/jobs/power", { id: job.id, on: sw.checked });
+      sw.disabled = false;
+      if (r.ok) { update(r.job); toast(`${job.title} turned ${r.job.on ? "on" : "off"}`); }
+      else { sw.checked = !sw.checked; toast(r.error || "couldn't change it", true); }
+    });
+  }
+  update(job);
+}
+
+function update(job) {
+  const c = rows[job.id];
+  c.job = job;
+  if (!c.sw.disabled) c.sw.checked = job.on;
+  c.stateCell.replaceChildren(jobState(job));
+  c.sched.textContent = every(job.agents[job.agents.length - 1] || {}) || "";
+  c.last.textContent = job.log_updated ? `${job.activity} ${ago(job.log_updated)}` : "Never";
+  for (const a of c.links) a.hidden = !job.on;
+  c.agents.replaceChildren(agentLines(job));
+  c.logMeta.textContent = `Log ${job.log}${job.installed ? "" : `. Install with: ${job.install}`}`;
+  keepScrolled(c.log, job.log_tail);
+  c.cfgError.hidden = !job.config_error;
+  c.cfgError.textContent = job.config_error ? `Settings can't be shown: ${job.config_error}` : "";
+  if (!job.config_error) for (const s of job.sections) for (const f of s.fields) showValue(job, f);
+}
+
+async function tick() {
+  try {
+    const jobs = await fetch("/api/jobs").then((r) => r.json());
+    jobs.forEach(render);
+    stamp();
+  } catch (e) {
+    $("#updated").textContent = "Can't reach the Jobs server";
+  }
+}
+
+minecraftTick();
+tick();
+setInterval(tick, 10000);
+</script>
+</body>
+</html>

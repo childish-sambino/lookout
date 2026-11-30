@@ -1,0 +1,117 @@
+/* Shared look for the Jobs page: a lapis tab rail over a deepslate ground, ore colors for state, and the
+   switches and logs of its rows. */
+
+@font-face { font-family: "Pixelify Sans"; src: url("/static/fonts/pixelify-sans.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible Next"; src: url("/static/fonts/atkinson-hyperlegible-next.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible Mono"; src: url("/static/fonts/atkinson-hyperlegible-mono.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+  --ground: #2a2d33;      /* deepslate: the page */
+  --panel: #33373f;       /* one step up: panels */
+  --well: #23252a;        /* one step down: inputs, logs, the map */
+  --raised: #3d424b;      /* buttons */
+  --line: #484d57;
+  --lapis: #1f3a7a;       /* the shell: tab rail */
+  --lapis-hover: #2a4a95;
+  --rail-text: #c9d6f5;
+  --bone: #ece8df;        /* text */
+  --dim: #b5afa4;         /* secondary text, tinted from bone */
+  --emerald: #3fbf7f;     /* on, online, healthy */
+  --gold: #f2c14e;        /* won, the exit, records: nothing else */
+  --redstone: #ff7f73;    /* failed, wrong branch */
+  --whisper: #d195ff;     /* the dad's mischief */
+  --focus: #8fb0ff;
+  --track: #80868f;       /* off switches and empty gauge tracks: 3:1 on the panel */
+  --display: "Pixelify Sans", ui-rounded, system-ui, sans-serif;  /* drawn on a pixel grid: use it at weight 400 and sizes divisible by 4, or letters like C close up */
+  --ui: "Atkinson Hyperlegible Next", system-ui, -apple-system, sans-serif;
+  --mono: "Atkinson Hyperlegible Mono", ui-monospace, Menlo, monospace;
+  accent-color: var(--emerald);
+  scrollbar-color: var(--line) transparent;
+}
+* { box-sizing: border-box; }
+::selection { background: #3a5aa8; color: #fff; }
+::placeholder { color: var(--dim); opacity: 1; }
+body { margin: 0; background: var(--ground); color: var(--bone); font: 15px/1.45 var(--ui); font-variant-numeric: tabular-nums; }
+a { color: #9fc0ff; text-underline-offset: 2px; }
+a:hover { color: #c3d6ff; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.muted { color: var(--dim); font-size: 13px; }
+.spacer { flex: 1; }
+[hidden] { display: none !important; }
+
+/* The rail: tabs sit on lapis, and the open one takes the page's color so it reads as part of the page below. */
+.rail { background: var(--lapis); padding: 10px 24px 0; }
+/* One row that scrolls sideways when the worlds outgrow it, so the open tab always sits on the page edge. */
+.tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+.tabs a { display: flex; align-items: center; gap: 8px; padding: 8px 14px 9px; color: var(--rail-text); text-decoration: none;
+  border-radius: 3px 3px 0 0; font-weight: 600; transition: background-color .15s; flex: none; white-space: nowrap; }
+.tabs .label { max-width: 26ch; overflow: hidden; text-overflow: ellipsis; }
+.tabs a:hover { background: var(--lapis-hover); color: #fff; }
+.tabs a[aria-current="page"] { background: var(--ground); color: var(--bone); }
+.tabs .meta { font-weight: 400; font-size: 13px; opacity: .85; }
+.led { width: 8px; height: 8px; flex: none; background: #6b6f78; }
+.led.up { background: var(--emerald); }
+.led.busy { background: transparent; box-shadow: inset 0 0 0 2px var(--rail-text); animation: pulse 1.2s ease-in-out infinite; }
+
+.titlebar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 18px 24px 4px; }
+.titlebar h1 { margin: 0; font-size: 26px; font-weight: 650; }
+.titlebar h1.display { font-family: var(--display); font-weight: 400; font-size: 32px; }
+
+.panel { background: var(--panel); border-radius: 3px; padding: 16px 18px; min-width: 0; }
+.panel > h2, .panel-head h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.panel > h2 { margin-bottom: 12px; }
+.panel-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.empty { color: var(--dim); }
+
+button, select, input, textarea { font: inherit; color: var(--bone); }
+button { background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 6px 12px; cursor: pointer;
+  transition: background-color .15s, border-color .15s; }
+button:hover { background: #474d57; }
+button:disabled { opacity: .55; cursor: default; }
+select, input[type=text], input[type=number], textarea { background: var(--well); border: 1px solid var(--line); border-radius: 3px; padding: 6px 9px; }
+select { cursor: pointer; }
+input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
+
+/* The dad's mischief: every control that does something to a player in the game. */
+button.mischief { background: transparent; color: var(--whisper); border-color: #6e4f8a; }
+button.mischief:hover { background: #48375a; }
+button.mischief[aria-expanded="true"] { background: #48375a; }
+
+/* State words with a square marker, colored by meaning. */
+.state { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; white-space: nowrap; }
+.state::before { content: ""; width: 8px; height: 8px; background: #6b6f78; flex: none; }
+.state.on::before { background: var(--emerald); }
+.state.busy::before { background: transparent; box-shadow: inset 0 0 0 2px var(--bone); animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.state.bad { color: var(--redstone); }
+.state.bad::before { background: var(--redstone); }
+
+/* On/off switch: a checkbox with role="switch" drawn as a track. */
+.switch { position: relative; display: inline-block; width: 42px; height: 24px; flex: none; }
+.switch input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
+.switch span { position: absolute; inset: 0; background: var(--track); border-radius: 12px; transition: background-color .2s; }
+.switch span::before { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px; background: #fff; border-radius: 50%;
+  transition: transform .2s; }
+.switch input:checked + span { background: #2f9e64; }
+.switch input:checked + span::before { transform: translateX(18px); }
+/* Some on: half filled in the on color. */
+.switch input:indeterminate + span { background: linear-gradient(90deg, #2f9e64 50%, var(--track) 50%); }
+.switch input:indeterminate + span::before { transform: translateX(9px); }
+.switch input:disabled { cursor: wait; }
+.switch input:disabled + span { opacity: .55; }
+.switch input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+pre, .mono { font-family: var(--mono); }
+pre { background: var(--well); border-radius: 3px; padding: 10px 12px; max-height: 320px; overflow: auto; margin: 8px 0 0;
+  font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; overscroll-behavior: contain; }
+
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: #24573c; color: #e2ffee; padding: 9px 16px;
+  border-radius: 3px; opacity: 0; transition: opacity .3s; pointer-events: none; max-width: 80vw; z-index: 10; }
+#toast.show { opacity: 1; }
+#toast.bad { background: #6b2a24; color: #ffe1dc; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
