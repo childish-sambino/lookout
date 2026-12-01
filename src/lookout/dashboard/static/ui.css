@@ -9,7 +9,7 @@
   color-scheme: dark;
   --ground: #2a2d33;      /* deepslate: the page */
   --panel: #33373f;       /* one step up: panels */
-  --well: #23252a;        /* one step down: inputs, logs, the map */
+  --well: #23252a;        /* one step down: inputs and logs */
   --raised: #3d424b;      /* buttons */
   --line: #484d57;
   --lapis: #1f3a7a;       /* the shell: tab rail */
@@ -18,9 +18,7 @@
   --bone: #ece8df;        /* text */
   --dim: #b5afa4;         /* secondary text, tinted from bone */
   --emerald: #3fbf7f;     /* on, online, healthy */
-  --gold: #f2c14e;        /* won, the exit, records: nothing else */
-  --redstone: #ff7f73;    /* failed, wrong branch */
-  --whisper: #d195ff;     /* the dad's mischief */
+  --redstone: #ff7f73;    /* failed */
   --focus: #8fb0ff;
   --track: #80868f;       /* off switches and empty gauge tracks: 3:1 on the panel */
   --display: "Pixelify Sans", ui-rounded, system-ui, sans-serif;  /* drawn on a pixel grid: use it at weight 400 and sizes divisible by 4, or letters like C close up */
@@ -43,7 +41,7 @@ a:hover { color: #c3d6ff; }
 
 /* The rail: tabs sit on lapis, and the open one takes the page's color so it reads as part of the page below. */
 .rail { background: var(--lapis); padding: 10px 24px 0; }
-/* One row that scrolls sideways when the worlds outgrow it, so the open tab always sits on the page edge. */
+/* One row that scrolls sideways when the tabs outgrow it, so the open tab always sits on the page edge. */
 .tabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .tabs a { display: flex; align-items: center; gap: 8px; padding: 8px 14px 9px; color: var(--rail-text); text-decoration: none;
   border-radius: 3px 3px 0 0; font-weight: 600; transition: background-color .15s; flex: none; white-space: nowrap; }
@@ -73,11 +71,6 @@ button:disabled { opacity: .55; cursor: default; }
 select, input[type=text], input[type=number], textarea { background: var(--well); border: 1px solid var(--line); border-radius: 3px; padding: 6px 9px; }
 select { cursor: pointer; }
 input[type=checkbox] { width: 16px; height: 16px; margin: 0; }
-
-/* The dad's mischief: every control that does something to a player in the game. */
-button.mischief { background: transparent; color: var(--whisper); border-color: #6e4f8a; }
-button.mischief:hover { background: #48375a; }
-button.mischief[aria-expanded="true"] { background: #48375a; }
 
 /* State words with a square marker, colored by meaning. */
 .state { display: inline-flex; align-items: center; gap: 7px; font-size: 14px; white-space: nowrap; }
