@@ -97,7 +97,7 @@ def _check(job, preflight_run):
     for agent in job.agents:
         if agent.command[0] == str(job.python) and not Path(job.python).exists():
             raise JobError(f"{job.python} is missing, and {agent.label} runs with it. Build the venv: "
-                           "uv venv --python /usr/bin/python3 .venv && "
+                           "uv venv --managed-python --python 3.9 .venv && "
                            "uv pip install --python .venv/bin/python -e <path to lookout>")
     if job.push_app:
         services = ["pushover-user", f"pushover-token-{job.push_app}"]

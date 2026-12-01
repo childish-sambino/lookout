@@ -258,7 +258,7 @@ class RefusalTest(AgentCase):
 
     def test_a_missing_venv_python_names_the_command_that_builds_it(self):
         (self.repo / ".venv/bin/python").unlink()
-        self.refused(pattern="python is missing.*uv venv --python /usr/bin/python3")
+        self.refused(pattern="python is missing.*uv venv --managed-python --python 3.9")
 
     def test_a_linked_worktree_is_refused(self):
         (self.repo / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")

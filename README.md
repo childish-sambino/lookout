@@ -9,14 +9,15 @@ reading TOML on Python 3.9 and 3.10). It runs on macOS's `/usr/bin/python3` (3.9
 
 ## Install in another repo
 
-Each repo that uses lookout gets its own gitignored `.venv`, built from `/usr/bin/python3`, with lookout installed
-editable from a clone:
+Each repo that uses lookout gets its own gitignored `.venv`, built on uv's own Python 3.9, with lookout installed
+editable from a clone. uv's build carries a current OpenSSL; macOS's `/usr/bin/python3` has LibreSSL 2.8.3, which some
+servers refuse:
 
 ```sh
-uv venv --python /usr/bin/python3 .venv && uv pip install --python .venv/bin/python -e ~/path/to/lookout
+uv venv --managed-python --python 3.9 .venv && uv pip install --python .venv/bin/python -e ~/path/to/lookout
 ```
 
-Add `.venv/` to the repo's `.gitignore`. Without uv:
+Add `.venv/` to the repo's `.gitignore`. Without uv (and with the LibreSSL limit):
 
 ```sh
 /usr/bin/python3 -m venv .venv && .venv/bin/python -m pip install -U pip && .venv/bin/python -m pip install -e ~/path/to/lookout
