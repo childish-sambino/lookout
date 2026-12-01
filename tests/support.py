@@ -77,10 +77,12 @@ cwd = "tmp/app"
 keep_alive = true
 log = "tmp/solo.log"
 
-[panels.worlds]
-kind = "blockyard"
-title = "Minecraft"
-command = "minecraft/mc"
+[panels.rooms]
+title = "Rooms"
+about = "Lights by room."
+command = ["bin/rooms", "panel"]
+log = "tmp/rooms/switch.log"
+links = [{ label = "Open", url = "http://localhost:9000/" }]
 """
 
 

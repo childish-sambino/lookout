@@ -49,7 +49,12 @@ class LoadTest(RepoCase):
         self.assertEqual(solo.links, ({"label": "Open", "url": "http://localhost:1355"},))
         self.assertEqual(solo.after_off, (("/opt/tool/bin/node", f"{self.repo}/node_modules/.bin/portless", "proxy",
                                            "stop"),))
-        self.assertEqual(m.panels["worlds"].command, self.repo / "minecraft/mc")
+        rooms = m.panels["rooms"]
+        self.assertEqual((rooms.title, rooms.about), ("Rooms", "Lights by room."))
+        self.assertEqual(rooms.command, (str(self.repo / "bin/rooms"), "panel"))
+        self.assertEqual(rooms.log, self.repo / "tmp/rooms/switch.log")
+        self.assertEqual(rooms.rel(rooms.log), "tmp/rooms/switch.log")
+        self.assertEqual(rooms.links, ({"label": "Open", "url": "http://localhost:9000/"},))
         self.assertEqual(manifest.job(self.repo, "solo"), solo)
 
     def test_a_missing_job_or_manifest_is_a_manifest_error_naming_the_file(self):
@@ -63,6 +68,8 @@ class LoadTest(RepoCase):
 def doc(repo='[repo]\nlabel_prefix = "t"\n', job="", agent='command = ["{python}", "x.py"]\ninterval = 60', tail=""):
     return f'{repo}\n[jobs.a]\ntitle = "A"\n{job}\n[[jobs.a.agents]]\nname = "x"\n{agent}\nlog = "x.log"\n{tail}\n'
 
+
+PANEL = '[panels.p]\ntitle = "P"\ncommand = ["bin/p"]\nlog = "p.log"\n'
 
 BROKEN = [
     ("missing label_prefix", doc(repo="[repo]\n"), "label_prefix"),
@@ -82,7 +89,10 @@ BROKEN = [
     ("an unknown field kind", doc(tail='[[jobs.a.sections]]\ntitle = "S"\n[[jobs.a.sections.fields]]\n'
                                        'path = "p"\nlabel = "P"\nkind = "string"'),
      "jobs.a.sections[0].fields[0].kind"),
-    ("an unknown panel kind", doc(tail='[panels.p]\nkind = "other"\ntitle = "P"\ncommand = "x"'), "panels.p.kind"),
+    ("a leftover panel kind", doc(tail=PANEL + 'kind = "other"'), "panels.p.kind"),
+    ("a panel command that's a string", doc(tail=PANEL.replace('["bin/p"]', '"bin/p"')),
+     "panels.p.command: must be a non-empty list of strings"),
+    ("a panel without a log", doc(tail=PANEL.replace('log = "p.log"\n', "")), "panels.p: missing required key 'log'"),
     ("a stray brace", doc(job='about = "oops }"'), "jobs.a.about: single '}'"),
     ("TOML that doesn't parse", doc(job="title = "), "isn't valid TOML"),
 ]

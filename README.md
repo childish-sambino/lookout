@@ -74,20 +74,22 @@ default = 0                        # optional; what the job uses when the key is
 min = 0                            # optional; int and float fields default to min 0
 max = 1                            # optional
 
-[panels.<id>]
-kind = "blockyard"                 # the only kind
-title = "Minecraft"
-command = "minecraft/mc"           # repo-relative path to a Blockyard launcher
+[panels.<id>]                      # id: [a-z0-9][a-z0-9-]*
+title = "Rooms"                    # required
+about = "..."                      # optional, shown above the log
+command = ["bin/rooms"]            # required; command[0] must be a path. lookout appends a verb (see Panels)
+log = "tmp/rooms.log"              # required; on and off runs append their output here
+links = [{ label = "Open", url = "http://..." }]   # optional; always shown on the panel's row
 ```
 
 Placeholders work in every string: `{repo}` (the resolved repo path), `{python}`, and `{home}`. Write `{{` and `}}`
-for a literal brace; any other name is an error. A relative `command[0]`, `log`, `cwd`, `config`, `logs`, or panel
-`command` resolves against the repo. Other command items are passed as written, since the agent's WorkingDirectory is
-its `cwd`. `command[0]` (and the first item of `preflight` and each `after_off` command) must be a path, not a bare
-command name, so launchd never depends on its PATH to find it.
+for a literal brace; any other name is an error. A relative `command[0]`, `log`, `cwd`, `config`, `logs`, or a panel's
+`command[0]` and `log` resolves against the repo. Other command items are passed as written, since the agent's
+WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, each `after_off` command, and a panel's
+`command`) must be a path, not a bare command name, so launchd never depends on its PATH to find it.
 
 Unknown keys are errors, which catches typos. So are duplicate labels, a `config` or `logs` path that is absolute or
-contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field or panel kind.
+contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field kind.
 
 `about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for [the Jobs page](#the-jobs-page).
 
@@ -192,7 +194,7 @@ directory that has a `jobs.toml`.
 | Command | Does |
 | --- | --- |
 | `lookout list` | each job as on, off, or not installed, with each label and launchd's state |
-| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing Keychain item, a missing panel command. Exits 1 on errors |
+| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing Keychain item. Exits 1 on errors |
 | `lookout install JOB [--off]` | checks, then writes each agent's plist and starts the agents in listed order; `--off` leaves them disabled and unloaded |
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
@@ -233,12 +235,38 @@ nothing if one fails: `bool` takes a yes or no, `int` a whole number, `float` a 
 `int` and `float` fields must be at least `min` (0 when not set) and at most `max`. The write is atomic and keeps every
 other key in the file, including ones changed since the page loaded.
 
-**Panels.** `[panels.<id>]` with `kind = "blockyard"` adds a Minecraft card that switches worlds through a
-Blockyard launcher, the panel's `command`. The page runs its
-`status --json`, `up`, `down`, and `down --cancel`. When more than one manifest declares one, the first found is used,
-and with none the card doesn't appear.
+**Panels.** A panel is a card of items, each with an on/off switch, that a repo's own command reports and switches.
+lookout appends a verb to the panel's `command` and runs it from the repo without a shell:
 
-The server answers only to `localhost` and `127.0.0.1` on its own port, and a change (power, settings, worlds) needs
+| Appended | Does | How lookout runs it |
+| --- | --- | --- |
+| `status` | prints `{"items": [...]}` as JSON and changes nothing | on every refresh, waiting up to 60 seconds |
+| `on ITEM`, `on --all` | switches one item, or every item, on | in the background, in its own session, output appended to `log` |
+| `off ITEM`, `off --all` | switches one item, or every item, off | the same |
+| `cancel ITEM` | calls off a stop while the item reports `cancellable` | waiting up to 60 seconds |
+
+Each item:
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `id` | yes | a string, unique in the panel; what `on`, `off`, and `cancel` get |
+| `title` | yes | plain text |
+| `on` | yes | true or false |
+| `busy` | no | `"starting"` or `"stopping"` while a run is under way, else null; the item's switch waits until it clears |
+| `cancellable` | no | true while a stop can still be called off |
+| `state` | no | the State column's text; "On" or "Off" when missing |
+| `problem` | no | shown in red in place of `state`, such as why the last run failed |
+| `confirm_off` | no | a sentence the page shows before switching the item off |
+| `url` | no | a link on the title |
+
+A failing `status` or `cancel` exits non-zero, and the page shows its last stderr line (else stdout) without a leading
+`error: `. Before an `on` or `off`, lookout refuses an item that's `busy`, runs nothing when every chosen item is
+already in that state, and asks first when an item it would switch off has `confirm_off`. The answer to a switch shows
+the launched items as busy; after that the page shows what `status` says, so a command whose runs take a while should
+report them as `busy`. Every panel of every manifest gets a card above the jobs, in the order the manifests are found,
+addressed as `<repo folder>/<panel id>`.
+
+The server answers only to `localhost` and `127.0.0.1` on its own port, and a change (power, settings, panel switches) needs
 the page's `X-Jobs: 1` header, so another site can't send one, even through a rebound hostname.
 
 ## Tests

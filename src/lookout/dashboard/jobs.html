@@ -17,12 +17,12 @@
   .jobs td.sw { width: 66px; padding-right: 0; }
   .jobs .name { font-weight: 650; font-size: 16px; }
   .jobs td a.ext { font-size: 14px; margin-left: 12px; white-space: nowrap; }
-  /* The worlds sit in a tinted band under Minecraft, indented switch and all. */
-  .jobs #minecraft tr.world td { background: var(--ground); padding-top: 7px; padding-bottom: 7px; border-top-color: #3d4149; }
-  .jobs tr.world td.sw { padding-left: 30px; width: 84px; }
-  .jobs tr.world .name { display: block; font-weight: 400; font-size: 15px; }
-  .jobs tr.world .name a { color: var(--bone); text-decoration-color: #80868f; }
-  .jobs tr.world .name a:hover { text-decoration-color: currentColor; }
+  /* A panel's items sit in a tinted band under its row, indented switch and all. */
+  .jobs #panels tr.item td { background: var(--ground); padding-top: 7px; padding-bottom: 7px; border-top-color: #3d4149; }
+  .jobs tr.item td.sw { padding-left: 30px; width: 84px; }
+  .jobs tr.item .name { display: block; font-weight: 400; font-size: 15px; }
+  .jobs tr.item .name a { color: var(--bone); text-decoration-color: #80868f; }
+  .jobs tr.item .name a:hover { text-decoration-color: currentColor; }
   .jobs td.statecell button { margin-left: 10px; padding: 3px 10px; font-size: 14px; }
   .jobs td.statecell, .jobs td.sched, .jobs td.last { white-space: nowrap; }
   .jobs th.job { width: 36%; }
@@ -55,7 +55,7 @@
     main { padding: 12px 12px 24px; }
     .jobs th.sched, .jobs td.sched, .jobs th.last, .jobs td.last { display: none; }
     .jobs th, .jobs td { padding-left: 8px; padding-right: 8px; }
-    .jobs tr.world td.sw { padding-left: 16px; }
+    .jobs tr.item td.sw { padding-left: 16px; }
   }
 </style>
 </head>
@@ -67,7 +67,7 @@
   <table class="jobs">
     <thead><tr><th class="sw"><span class="sr">On or off</span></th><th class="job">Job</th><th>State</th><th class="sched">Schedule</th>
       <th class="last">Last activity</th><th class="acts"><span class="sr">Details</span></th></tr></thead>
-    <tbody id="minecraft"></tbody>
+    <tbody id="panels"></tbody>
   </table>
 </main>
 <script>
@@ -80,9 +80,7 @@ const el = (tag, attrs = {}, ...kids) => {
   for (const k of kids) if (k != null) n.append(k);
   return n;
 };
-const plain = (title) => String(title || "").replace(/§./g, "");
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-const and = (list) => list.length === 1 ? list[0] : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 
 function toast(msg, bad) {
   const t = $("#toast");
@@ -140,105 +138,105 @@ function keepScrolled(pre, lines) {
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
 
-// --- Minecraft: a row for every world under one all-worlds switch ------------------------------
+// --- Panels: a row for each item under one switch for all of them ------------------------------
 
-const mc = { rows: {} };
+const panels = {};  // by panel id
+let panelNext;
 
-function worldState(w) {
-  if (w.busy === "stopping" && w.cancellable) {
+function itemState(p, it) {
+  if (it.busy === "stopping" && it.cancellable) {
     const b = el("button", { type: "button", text: "Cancel stop" });
     b.onclick = async () => {
       b.disabled = true;
-      const r = await post("/api/jobs/minecraft", { name: w.name, cancel: true });
-      toast(r.ok ? `${plain(w.title)} is staying up` : r.error, !r.ok);
-      minecraftTick();
+      const r = await post("/api/panels/cancel", { id: p.id, item: it.id });
+      toast(r.ok ? `${it.title} is staying on` : r.error, !r.ok);
+      panelTick();
     };
     return [state("busy", "Stopping…"), b];
   }
-  if (w.busy) return state("busy", w.busy === "starting" ? "Starting…" : "Stopping…");
-  if (w.failed) return state("bad", w.failed);
-  if (w.error) return state("bad", "Settings can't be read");
-  if (!w.running) return state("", "Off");
-  return state("on", w.online.length ? `${and(w.online)} playing` : "On, nobody playing");
+  if (it.busy) return state("busy", it.busy === "starting" ? "Starting…" : "Stopping…");
+  if (it.problem) return state("bad", it.problem);
+  return state(it.on ? "on" : "", it.state || (it.on ? "On" : "Off"));
 }
 
-// target is { name } for one world or { all: true } for every world.
-async function switchWorlds(target, sw, on) {
+function schedulePanels(busy) {
+  clearTimeout(panelNext);
+  panelNext = setTimeout(panelTick, busy ? 2000 : 10000);
+}
+
+// target is { item } for one item or { all: true } for every item.
+async function switchItems(p, target, sw, on) {
   sw.disabled = true;
-  let r = await post("/api/jobs/minecraft", { ...target, on });
-  if (!r.ok && r.online && confirm(`${r.error}. Press OK to warn them in game and stop in 30 seconds.`)) {
-    r = await post("/api/jobs/minecraft", { ...target, on: false, force: true });
+  let r = await post("/api/panels/power", { id: p.id, ...target, on });
+  if (!r.ok && r.confirm && confirm(`${r.error} Press OK to switch ${target.all ? "them" : "it"} off anyway.`)) {
+    r = await post("/api/panels/power", { id: p.id, ...target, on: false, force: true });
   }
   sw.disabled = false;
-  if (r.ok) updateMinecraft(r.minecraft);
-  else { if (!r.online) toast(r.error || "couldn't change it", true); minecraftTick(); }
+  if (r.ok) { updatePanel(r.panel); schedulePanels(r.panel.items.some((it) => it.busy)); }
+  else { if (!r.confirm) toast(r.error || "couldn't change it", true); panelTick(); }
 }
 
-function minecraftRows() {
-  const body = $("#minecraft");
-  const { sw, td } = switchCell("Start or stop every world");
-  mc.all = sw;
-  // Mixed (some on) shows as indeterminate; flipping it from there starts the rest, and from all-on stops them all.
-  sw.addEventListener("change", () => switchWorlds({ all: true }, sw, sw.checked));
-  mc.allState = el("td");
-  mc.log = el("pre");
-  mc.logPath = el("p", { class: "note" });
-  mc.logRow = el("tr", { class: "detail", hidden: "" }, el("td", { colspan: "6" },
-    el("p", { class: "about", text: "Blockyard (minecraft/mc) runs the worlds. Each world runs its own server in Docker, and one that's off stays off after a restart. " +
-      "Stopping saves a snapshot when anyone has played since the last one, and the last world to stop takes the LAN " +
-      "relay with it. A world with players on asks first, then warns them in game for 30 seconds." }), mc.logPath, mc.log));
-  const logBtn = disclosure("Log", mc.logRow);
-  mc.open = el("a", { class: "ext", target: "_blank", rel: "noopener", text: "Open dashboard", hidden: "" });
-  mc.head = el("tr", {}, td, el("td", {}, el("span", { class: "name", text: "Minecraft" }), mc.open), mc.allState,
-    el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }, logBtn));
-  body.append(mc.head, mc.logRow);
+function panelRows(data) {
+  const p = { id: data.id, rows: {} };
+  const { sw, td } = switchCell(`Turn all of ${data.title} on or off`);
+  p.all = sw;
+  // Mixed (some on) shows as indeterminate; flipping it from there switches the rest on, and from all on switches them all off.
+  sw.addEventListener("change", () => switchItems(p, { all: true }, sw, sw.checked));
+  p.allState = el("td");
+  p.log = el("pre");
+  p.logPath = el("p", { class: "note" });
+  p.logRow = el("tr", { class: "detail", hidden: "" }, el("td", { colspan: "6" },
+    data.about ? el("p", { class: "about", text: data.about }) : null, p.logPath, p.log));
+  const links = (data.links || []).map((l) => el("a", { class: "ext", href: l.url, target: "_blank", rel: "noopener", text: l.label }));
+  const head = el("tr", {}, td, el("td", {}, el("span", { class: "name", text: data.title }), ...links), p.allState,
+    el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }, disclosure("Log", p.logRow)));
+  $("#panels").append(head, p.logRow);
+  return p;
 }
 
-function updateMinecraft(data) {
-  if (!mc.head) minecraftRows();
-  clearTimeout(mc.next);
-  if (data.error) {  // Blockyard didn't answer: show why on the Minecraft row and try again
-    mc.allState.replaceChildren(state("bad", data.error));
-    mc.next = setTimeout(minecraftTick, 10000);
+function updatePanel(data) {
+  const p = panels[data.id] || (panels[data.id] = panelRows(data));
+  p.logPath.textContent = `Log ${data.log}`;
+  keepScrolled(p.log, data.log_tail);
+  if (data.error) {  // the command didn't answer: show why on the panel's row; the next tick tries again
+    p.allState.replaceChildren(state("bad", data.error));
     return;
   }
-  mc.open.href = data.dashboard;
-  mc.open.hidden = !data.dashboard;
-  for (const w of data.worlds) {
-    let row = mc.rows[w.name];
+  for (const it of data.items) {
+    let row = p.rows[it.id];
     if (!row) {
-      const { sw, td } = switchCell(`Start or stop ${plain(w.title)}`);
-      row = mc.rows[w.name] = { sw, stateCell: el("td", { class: "statecell" }) };
-      sw.addEventListener("change", () => switchWorlds({ name: w.name }, sw, sw.checked));
-      row.tr = el("tr", { class: "world" }, td,
-        el("td", {}, el("span", { class: "name" }, el("a", { href: new URL(`?w=${encodeURIComponent(w.name)}`, data.dashboard).href, text: plain(w.title) }))),
+      const { sw, td } = switchCell(`Turn ${it.title} on or off`);
+      row = p.rows[it.id] = { sw, stateCell: el("td", { class: "statecell" }) };
+      sw.addEventListener("change", () => switchItems(p, { item: it.id }, sw, sw.checked));
+      row.tr = el("tr", { class: "item" }, td,
+        el("td", {}, el("span", { class: "name" }, it.url ? el("a", { href: it.url, text: it.title }) : it.title)),
         row.stateCell, el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }));
-      mc.logRow.before(row.tr);
+      p.logRow.before(row.tr);
     }
-    if (!row.sw.disabled) row.sw.checked = w.busy ? w.busy === "starting" : w.running;
-    row.sw.disabled = !!w.busy;
-    row.stateCell.replaceChildren(...[worldState(w)].flat());
+    if (!row.sw.disabled) row.sw.checked = it.busy ? it.busy === "starting" : it.on;
+    row.sw.disabled = !!it.busy;
+    row.stateCell.replaceChildren(...[itemState(p, it)].flat());
   }
-  const on = data.worlds.filter((w) => (w.busy ? w.busy === "starting" : w.running)).length;
-  if (!mc.all.disabled) {
-    mc.all.checked = on === data.worlds.length && on > 0;
-    mc.all.indeterminate = on > 0 && on < data.worlds.length;
+  const on = data.items.filter((it) => (it.busy ? it.busy === "starting" : it.on)).length;
+  if (!p.all.disabled) {
+    p.all.checked = on === data.items.length && on > 0;
+    p.all.indeterminate = on > 0 && on < data.items.length;
   }
-  mc.all.disabled = data.worlds.some((w) => w.busy);
-  mc.allState.replaceChildren(state(on ? "on" : "", `${on} of ${plural(data.worlds.length, "world")} on`));
-  mc.logPath.textContent = `Log ${data.log}`;
-  keepScrolled(mc.log, data.log_tail);
-  mc.next = setTimeout(minecraftTick, data.worlds.some((w) => w.busy) ? 2000 : 10000);
-  stamp();
+  p.all.disabled = data.items.some((it) => it.busy);
+  p.allState.replaceChildren(state(on ? "on" : "", `${on} of ${data.items.length} on`));
 }
 
 function stamp() {
   $("#updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
 
-async function minecraftTick() {
-  try { updateMinecraft(await fetch("/api/jobs/minecraft").then((r) => r.json())); }
-  catch { clearTimeout(mc.next); mc.next = setTimeout(minecraftTick, 10000); }
+async function panelTick() {
+  try {
+    const list = await fetch("/api/panels").then((r) => r.json());
+    list.forEach(updatePanel);
+    schedulePanels(list.some((p) => p.items.some((it) => it.busy)));
+    if (list.length) stamp();
+  } catch { schedulePanels(false); }
 }
 
 // --- launchd jobs --------------------------------------------------------------------------
@@ -304,10 +302,10 @@ function fieldInput(job, f, markDirty, onRevert) {
     input = el("textarea", { id, name: f.path, spellcheck: "false", autocomplete: "off" });
     input.value = (f.value || []).join("\n");
   } else {
-    input = el("input", { type: "number", id, name: f.path, inputmode: "decimal", autocomplete: "off", min: "0",
+    input = el("input", { type: "number", id, name: f.path, inputmode: "decimal", autocomplete: "off",
                           step: f.kind === "int" ? "1" : "any" });
-    if (f.path.includes("threshold")) input.max = "1";
-    if (f.path === "notify.daily_run_hour") input.max = "23";
+    if (f.min != null) input.min = String(f.min);
+    if (f.max != null) input.max = String(f.max);
     input.value = f.value == null ? "" : String(f.value);
   }
   input.addEventListener("input", () => markDirty(input));
@@ -437,7 +435,7 @@ async function tick() {
   }
 }
 
-minecraftTick();
+panelTick();
 tick();
 setInterval(tick, 10000);
 </script>

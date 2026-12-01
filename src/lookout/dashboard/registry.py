@@ -1,5 +1,5 @@
 """What the Jobs page shows: every manifest's jobs with their launchd state, log tails, and settings, and the checks
-behind switching a job on or off and saving its settings.
+behind switching a job on or off and saving its settings. It also finds the panels of every manifest.
 
 A job is addressed on the page as `<repo folder>/<job id>`, so two repos can both have a job called `poll`. Settings
 are the fields a job's jobs.toml lists, each a dotted path into the job's JSON config. Saving checks every value
@@ -57,6 +57,10 @@ def job_id(job):
     return f"{job.repo.name}/{job.id}"
 
 
+def panel_id(panel):
+    return f"{panel.repo.name}/{panel.id}"
+
+
 def status(job, runner=None):
     states = agents.statuses(job, runner)
     logs = [job.rel(path) for path in job.logs]
@@ -73,6 +77,7 @@ def status(job, runner=None):
         cfg, config_error = None, str(err)
     sections = [{"title": s.title, "note": s.note,
                  "fields": [{"path": f.path, "label": f.label, "kind": f.kind, "help": f.help, "default": f.default,
+                             "min": f.min, "max": f.max,
                              "value": field_value(cfg, f) if cfg is not None else None} for f in s.fields]}
                 for s in job.sections]
     config = job.rel(job.config) if job.config else None
@@ -123,14 +128,18 @@ def find(sources, qualified_id):
     raise JobError(f"no job named {qualified_id!r}")
 
 
-def panel(sources, kind):
-    """The first panel of this kind in any manifest, or None."""
-    for found in manifests(sources):
-        if not isinstance(found, manifest.ManifestError):
-            for candidate in found.panels.values():
-                if candidate.kind == kind:
-                    return candidate
-    return None
+def all_panels(sources):
+    """Every panel of every manifest that loads, in the order they're found."""
+    return [p for found in manifests(sources) if not isinstance(found, manifest.ManifestError)
+            for p in found.panels.values()]
+
+
+def find_panel(sources, qualified_id):
+    """The Panel addressed as `<repo folder>/<panel id>`. Raises JobError when there isn't one."""
+    for p in all_panels(sources):
+        if panel_id(p) == qualified_id:
+            return p
+    raise JobError(f"no panel named {qualified_id!r}")
 
 
 def set_on(sources, qualified_id, on, runner=None, sleep=time.sleep):

@@ -1,6 +1,5 @@
 """The Jobs page: http://localhost:8765/jobs shows the background jobs of every jobs.toml it finds, each with an
-on/off switch and its settings, and the Minecraft worlds of the first `blockyard` panel (through that panel's
-launcher).
+on/off switch and its settings, and every panel's items, which the panel's own command reports and switches.
 
     lookout serve --scan DIR [--scan DIR ...] [--repo DIR ...] [--port N]
 
@@ -17,7 +16,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from lookout.agents import JobError
-from lookout.dashboard import blockyard, registry
+from lookout.dashboard import panels, registry
 from lookout.dashboard.registry import Sources
 
 PORT = 8765
@@ -88,15 +87,8 @@ def make_handler(sources, port=PORT, runner=None):
                     self.send(found[0], found[1]) if found else self.send("not found", "text/plain", 404)
                 elif path == "/api/jobs":
                     self.send(json.dumps(registry.all_status(sources, runner)), "application/json")
-                elif path == "/api/jobs/minecraft":
-                    panel = registry.panel(sources, "blockyard")
-                    if panel is None:
-                        self.send("not found", "text/plain", 404)
-                        return
-                    try:
-                        self.send(json.dumps(blockyard.minecraft_status(panel)), "application/json")
-                    except JobError as e:
-                        self.send(json.dumps({"ok": False, "error": str(e)}), "application/json")
+                elif path == "/api/panels":
+                    self.send(json.dumps([panels.status(p) for p in registry.all_panels(sources)]), "application/json")
                 else:
                     self.send("not found", "text/plain", 404)
             except Exception as e:
@@ -115,25 +107,23 @@ def make_handler(sources, port=PORT, runner=None):
                 elif path == "/api/jobs/settings":
                     out = {"ok": True, "job": registry.save_settings(sources, body.get("id", ""),
                                                                       body.get("values") or {}, runner)}
-                elif path == "/api/jobs/minecraft":
-                    panel = registry.panel(sources, "blockyard")
-                    if panel is None:
-                        self.send("not found", "text/plain", 404)
-                        return
-                    name = None if body.get("all") else body.get("name", "")
-                    if body.get("cancel"):
-                        if name is None:
-                            raise ValueError("Cancel one world at a time")
-                        data = blockyard.minecraft_cancel(panel, name)
-                    else:
-                        data = blockyard.minecraft_power(panel, name, bool(body.get("on")), bool(body.get("force")))
-                    out = {"ok": True, "minecraft": data}
+                elif path == "/api/panels/power":
+                    found = registry.find_panel(sources, body.get("id", ""))
+                    item = None if body.get("all") is True else body.get("item")
+                    if item is not None and not isinstance(item, str):
+                        raise ValueError("Name one item, or send all")
+                    if item is None and body.get("all") is not True:
+                        raise ValueError("Name one item, or send all")
+                    out = {"ok": True, "panel": panels.power(found, item, bool(body.get("on")), bool(body.get("force")))}
+                elif path == "/api/panels/cancel":
+                    found = registry.find_panel(sources, body.get("id", ""))
+                    out = {"ok": True, "panel": panels.cancel(found, body.get("item", ""))}
                 else:
                     self.send("not found", "text/plain", 404)
                     return
                 self.send(json.dumps(out), "application/json")
-            except blockyard.PlayersOnline as e:
-                self.send(json.dumps({"ok": False, "error": str(e), "online": e.names}), "application/json")
+            except panels.NeedsConfirm as e:
+                self.send(json.dumps({"ok": False, "error": str(e), "confirm": True}), "application/json")
             except (JobError, ValueError) as e:
                 self.send(json.dumps({"ok": False, "error": str(e)}), "application/json")
             except Exception as e:

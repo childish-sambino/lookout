@@ -21,7 +21,6 @@ DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 DEFAULT_PYTHON = ".venv/bin/python"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 FIELD_KINDS = ("bool", "int", "float", "list")
-PANEL_KINDS = ("blockyard",)
 
 
 class ManifestError(Exception):
@@ -30,6 +29,14 @@ class ManifestError(Exception):
     def __init__(self, path, message):
         self.path = Path(path)
         super().__init__(f"{path}: {message}")
+
+
+def _relative(repo, path):
+    """The path relative to the repo when it's inside it, else the path as a string."""
+    try:
+        return str(Path(path).relative_to(repo))
+    except ValueError:
+        return str(path)
 
 
 @dataclass(frozen=True)
@@ -88,20 +95,21 @@ class Job:
         raise ManifestError(self.repo / FILE, f"jobs.{self.id} has no agent named {name!r}")
 
     def rel(self, path):
-        """The path relative to the repo when it's inside it, else the path as a string."""
-        try:
-            return str(Path(path).relative_to(self.repo))
-        except ValueError:
-            return str(path)
+        return _relative(self.repo, path)
 
 
 @dataclass(frozen=True)
 class Panel:
     repo: Path
     id: str
-    kind: str
     title: str
-    command: Path
+    about: str
+    command: Tuple[str, ...]
+    log: Path
+    links: tuple
+
+    def rel(self, path):
+        return _relative(self.repo, path)
 
 
 @dataclass(frozen=True)
@@ -234,7 +242,7 @@ AGENT_KEYS = ("name", "command", "interval", "keep_alive", "throttle", "log", "c
 FIELD_KEYS = ("path", "label", "kind", "help", "default", "min", "max")
 JOB_KEYS = ("title", "about", "push_app", "preflight", "config", "logs", "activity", "hidden", "links", "after_off",
             "agents", "sections")
-PANEL_KEYS = ("kind", "title", "command")
+PANEL_KEYS = ("title", "about", "command", "log", "links")
 
 
 def _field(r, raw, where):
@@ -348,11 +356,11 @@ def _panel(r, panel_id, raw):
     if not NAME.match(panel_id):
         r.fail(where, f"panel id {panel_id!r} must be lowercase letters, digits, and hyphens")
     t = r.table(raw, where, PANEL_KEYS)
-    kind = r.string(t, "kind", where, required=True)
-    if kind not in PANEL_KINDS:
-        r.fail(f"{where}.kind", f"unknown kind {kind!r}; use {', '.join(PANEL_KINDS)}")
-    return Panel(repo=r.repo, id=panel_id, kind=kind, title=r.string(t, "title", where, required=True),
-                 command=r.resolve(r.string(t, "command", where, required=True)))
+    return Panel(repo=r.repo, id=panel_id, title=r.string(t, "title", where, required=True),
+                 about=r.string(t, "about", where, default=""),
+                 command=r.command(r.strings(t, "command", where, required=True), f"{where}.command"),
+                 log=r.resolve(r.string(t, "log", where, required=True)),
+                 links=_links(r, t["links"], f"{where}.links") if "links" in t else ())
 
 
 def _tables(r, data, key):

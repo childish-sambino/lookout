@@ -30,7 +30,7 @@ class CheckTest(CliCase):
         self.assertEqual(errors, [])
         self.assertIn(f"jobs.watch.agents.helper: {self.repo / 'tmp/helper/bin/serve'} doesn't exist yet", warnings)
         self.assertIn("jobs.watch.config: data/watch/config.json doesn't exist yet", warnings)
-        self.assertIn(f"panels.worlds.command: {self.repo / 'minecraft/mc'} doesn't exist", warnings)
+        self.assertIn(f"panels.rooms.command: {self.repo / 'bin/rooms'} doesn't exist yet", warnings)
 
         (self.repo / "scripts/watch.py").rename(self.repo / "scripts/watcher.py")
         errors, _ = cli.check(manifest.load(self.repo))
@@ -64,7 +64,7 @@ class CommandTest(CliCase):
             code, out, err = self.run_cli("list", "--repo", str(self.repo))
         self.assertEqual(code, 0)
         self.assertIn("watch: not installed\n  test.lookout.helper: not loaded (no plist)\n", out)
-        self.assertIn("panel worlds: blockyard", out)
+        self.assertIn("panel rooms: Rooms", out)
 
     def test_an_unknown_job_names_the_ones_there_are(self):
         code, out, err = self.run_cli("install", "nope", "--repo", str(self.repo))

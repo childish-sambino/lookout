@@ -23,25 +23,28 @@ from lookout.dashboard import server
 log = joblog.get("cli")
 
 
-def _commands(job):
-    """(where, command, base folder) for each command in the job whose relative .py arguments should exist."""
-    if job.preflight:
-        yield f"jobs.{job.id}.preflight", job.preflight, job.repo
-    for agent in job.agents:
-        yield f"jobs.{job.id}.agents.{agent.name}", agent.command, agent.cwd
+def _commands(m):
+    """(where, command, base folder) for each command in the manifest whose relative .py arguments should exist."""
+    for job in m.jobs.values():
+        if job.preflight:
+            yield f"jobs.{job.id}.preflight", job.preflight, job.repo
+        for agent in job.agents:
+            yield f"jobs.{job.id}.agents.{agent.name}", agent.command, agent.cwd
+    for panel in m.panels.values():
+        yield f"panels.{panel.id}.command", panel.command, panel.repo
 
 
 def check(m):
     """(errors, warnings) for a loaded manifest. Errors are things that will fail; warnings are things that may
     just not be set up yet."""
     errors, warnings = [], []
+    for where, command, base in _commands(m):
+        for arg in command[1:]:
+            if arg.endswith(".py") and not Path(arg).is_absolute() and not (base / arg).exists():
+                errors.append(f"{where}: {arg} doesn't exist under {base}")
+        if not Path(command[0]).exists():
+            warnings.append(f"{where}: {command[0]} doesn't exist yet")
     for job in m.jobs.values():
-        for where, command, base in _commands(job):
-            for arg in command[1:]:
-                if arg.endswith(".py") and not Path(arg).is_absolute() and not (base / arg).exists():
-                    errors.append(f"{where}: {arg} doesn't exist under {base}")
-            if not Path(command[0]).exists():
-                warnings.append(f"{where}: {command[0]} doesn't exist yet")
         if job.config is not None:
             if not job.config.exists():
                 warnings.append(f"jobs.{job.id}.config: {job.rel(job.config)} doesn't exist yet")
@@ -55,9 +58,6 @@ def check(m):
                 if not keychain.exists(service):
                     warnings.append(f"jobs.{job.id}.push_app: Keychain item {service} is missing; "
                                     f"store it with: {keychain.store_hint(service)}")
-    for panel in m.panels.values():
-        if not panel.command.exists():
-            warnings.append(f"panels.{panel.id}.command: {panel.command} doesn't exist")
     return errors, warnings
 
 
@@ -85,7 +85,7 @@ def cmd_list(args):
             flags = (["disabled"] if s["disabled"] else []) + ([] if s["installed"] else ["no plist"])
             print(f"  {s['label']}: {detail}" + (f" ({', '.join(flags)})" if flags else ""))
     for panel in m.panels.values():
-        print(f"panel {panel.id}: {panel.kind}")
+        print(f"panel {panel.id}: {panel.title}")
     return 0
 
 

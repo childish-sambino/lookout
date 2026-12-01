@@ -1,4 +1,4 @@
-"""Tests for lookout.dashboard: the page's job rows and settings, the Minecraft card, the host guard, and the routes.
+"""Tests for lookout.dashboard: the page's job rows and settings, the panels, the host guard, and the routes.
 launchctl is faked, the server listens on an ephemeral port, and nothing is pushed."""
 
 import contextlib
@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from lookout import agents, cli, manifest
-from lookout.dashboard import blockyard, registry, server
+from lookout.dashboard import panels, registry, server
 from lookout.dashboard.registry import JobError, Sources
 from support import FIXTURE, REPO_NAME, RepoCase
 from test_agents import FakeLaunchctl, no_sleep
@@ -59,6 +59,11 @@ name = "quiet"
 command = ["/usr/bin/true"]
 keep_alive = true
 log = "tmp/quiet.log"
+
+[panels.rooms]
+title = "Other rooms"
+command = ["bin/rooms"]
+log = "tmp/rooms.log"
 """
 
 # Fields the page's script reads from each job.
@@ -150,6 +155,10 @@ class SettingsTest(DashboardCase):
         self.save({"threshold": "1", "notify.hour": "23", "lookback_days": "0", "gap": "0.5"})
         saved = json.loads(self.cfg.read_text())
         self.assertEqual((saved["threshold"], saved["notify"]["hour"], saved["gap"]), (1, 23, 0.5))
+        fields = registry.status(registry.find(self.sources, f"{REPO_NAME}/watch"), self.fake)["sections"]
+        self.assertEqual({f["path"]: (f["min"], f["max"]) for s in fields for f in s["fields"]
+                          if f["kind"] in ("int", "float")},
+                         {"threshold": (0, 1), "lookback_days": (0, None), "notify.hour": (0, 23), "gap": (0.5, None)})
 
     def test_contacts_come_from_a_textarea_one_per_line(self):
         self.save({"contacts": "Pat Agent\n\n  @titleco.example  \n"})
@@ -186,6 +195,13 @@ class RowsTest(DashboardCase):
         self.assertEqual([a["label"] for a in row["agents"]], ["test.lookout.helper", "test.lookout.poll"])
         self.assertEqual((row["on"], row["installed"]), (False, False))
         self.assertEqual(self.rows()[f"{REPO_NAME}/solo"]["links"], [{"label": "Open", "url": "http://localhost:1355"}])
+
+    def test_panels_are_addressed_by_repo_folder_and_panel_id(self):
+        self.assertEqual([registry.panel_id(p) for p in registry.all_panels(self.sources)],
+                         [f"{REPO_NAME}/rooms", "other/rooms"])
+        self.assertEqual(registry.find_panel(self.sources, "other/rooms").title, "Other rooms")
+        with self.assertRaisesRegex(JobError, "no panel named 'rooms'"):
+            registry.find_panel(self.sources, "rooms")  # the bare id isn't an address
 
     def test_two_repos_with_the_same_job_id_list_under_distinct_ids(self):
         self.assertEqual(sorted(self.rows()), ["my repo & co/solo", "my repo & co/watch", "other/watch"])
@@ -239,86 +255,114 @@ class RowsTest(DashboardCase):
         self.assertEqual(row["log"], "tmp/watch/poll.log, tmp/helper/serve.log")
 
 
-class Minecraft(RepoCase):
-    """The Jobs page switches worlds through Blockyard's `status --json`, `up`, `down` and `down --cancel`."""
+class Panels(RepoCase):
+    """The Jobs page switches a panel's items through its command's `status`, `on`, `off`, and `cancel`."""
 
     def setUp(self):
         super().setUp()
-        self.panel = manifest.load(self.repo).panels["worlds"]
-        self.log = self.dir / "server" / "power.log"
+        self.panel = manifest.load(self.repo).panels["rooms"]
+        self.log = self.repo / "tmp/rooms/switch.log"
         self.popen = mock.Mock()
 
-    def world(self, name, running=False, online=(), busy=None):
-        return {"name": name, "title": f"§a{name.upper()}", "running": running, "port": 19132, "online": list(online),
-                "busy": busy, "cancellable": False, "failed": None}
+    def item(self, name, on=False, **extra):
+        return {"id": name, "title": name.title(), "on": on, **extra}
 
-    def runner(self, *worlds, fail=None):
-        """A stand-in for the blockyard command: `status --json` reports these worlds, and anything else fails as asked."""
-        status = {"worlds": list(worlds), "log": str(self.log), "dashboard": "http://localhost:8766/"}
-
+    def runner(self, *items, fail=None):
+        """A stand-in for the panel command: `status` reports these items, and anything else fails as asked."""
         def run(*args):
-            if args == ("status", "--json"):
-                return subprocess.CompletedProcess(args, 0, json.dumps(status), "")
+            if args == ("status",):
+                return subprocess.CompletedProcess(args, 0, json.dumps({"items": list(items)}), "")
             return subprocess.CompletedProcess(args, 1 if fail else 0, "", fail or "")
 
         return run
 
-    def test_stopping_a_world_with_players_on_is_refused_until_forced(self):
-        run = self.runner(self.world("w", running=True, online=["Fern", "Ash"]))
-        with self.assertRaises(blockyard.PlayersOnline) as refused:
-            blockyard.minecraft_power(self.panel, "w", False, runner=run, popen=self.popen)
-        self.assertEqual(str(refused.exception), "Ash and Fern are playing on W")
-        self.assertEqual(refused.exception.names, ["Ash", "Fern"])
+    def test_switching_off_an_item_that_asks_first_is_refused_until_forced(self):
+        run = self.runner(self.item("garage", on=True, confirm_off="Ash is in the garage."))
+        with self.assertRaises(panels.NeedsConfirm) as refused:
+            panels.power(self.panel, "garage", False, runner=run, popen=self.popen)
+        self.assertEqual(str(refused.exception), "Ash is in the garage.")
         self.popen.assert_not_called()
-        out = blockyard.minecraft_power(self.panel, "w", False, force=True, runner=run, popen=self.popen)
-        self.assertEqual(self.popen.call_args.args[0],
-                         [str(self.repo / "minecraft/mc"), "down", "w", "--warn", "30"])
-        self.assertEqual(out["worlds"][0]["busy"], "stopping")
-        self.assertIn("blockyard down w --warn 30 ==", self.log.read_text())
+        self.assertFalse(self.log.exists())
+        out = panels.power(self.panel, "garage", False, force=True, runner=run, popen=self.popen)
+        self.assertEqual(self.popen.call_args.args[0], [str(self.repo / "bin/rooms"), "panel", "off", "garage"])
+        self.assertEqual(self.popen.call_args.kwargs["cwd"], self.repo)
+        self.assertTrue(self.popen.call_args.kwargs["start_new_session"])
+        self.assertEqual(out["items"][0]["busy"], "stopping")
         self.assertTrue(self.log.read_text().startswith("== "))
+        self.assertIn("Rooms off garage ==", self.log.read_text())
 
-    def test_the_all_switch_stops_only_running_worlds_and_names_everyone_on_them(self):
-        run = self.runner(self.world("w", running=True, online=["Fern"]), self.world("x"),
-                          self.world("y", running=True, online=["Ash"]))
-        with self.assertRaises(blockyard.PlayersOnline) as refused:
-            blockyard.minecraft_power(self.panel, None, False, runner=run, popen=self.popen)
-        self.assertEqual(str(refused.exception), "Ash and Fern are playing on W and Y")
-        out = blockyard.minecraft_power(self.panel, None, False, force=True, runner=run, popen=self.popen)
-        self.assertEqual(self.popen.call_args.args[0][-4:], ["down", "--all", "--warn", "30"])
-        self.assertEqual([w["busy"] for w in out["worlds"]], ["stopping", None, "stopping"])
+    def test_the_all_switch_asks_for_every_item_it_would_switch_off_and_only_acts_on_those(self):
+        run = self.runner(self.item("garage", on=True, confirm_off="Ash is in the garage."),
+                          self.item("porch", on=True, confirm_off="Fern is on the porch."),
+                          self.item("attic"), self.item("den", on=True))
+        with self.assertRaises(panels.NeedsConfirm) as refused:
+            panels.power(self.panel, None, False, runner=run, popen=self.popen)
+        self.assertEqual(str(refused.exception), "Ash is in the garage. Fern is on the porch.")
+        out = panels.power(self.panel, None, False, force=True, runner=run, popen=self.popen)
+        self.assertEqual(self.popen.call_args.args[0][-2:], ["off", "--all"])
+        self.assertEqual([i["busy"] for i in out["items"]], ["stopping", "stopping", None, "stopping"])
+        run = self.runner(self.item("garage", on=True, confirm_off="Ash is in the garage."), self.item("attic"))
+        out = panels.power(self.panel, None, True, runner=run, popen=self.popen)  # switching on never asks
+        self.assertEqual(self.popen.call_args.args[0][-2:], ["on", "--all"])
+        self.assertEqual([i["busy"] for i in out["items"]], [None, "starting"])
 
-    def test_a_world_already_stopping_is_refused(self):
-        run = self.runner(self.world("w", running=True, busy="stopping"))
-        with self.assertRaisesRegex(JobError, "W is already stopping"):
-            blockyard.minecraft_power(self.panel, "w", True, runner=run, popen=self.popen)
+    def test_an_item_already_stopping_is_refused(self):
+        run = self.runner(self.item("garage", on=True, busy="stopping"))
+        with self.assertRaisesRegex(JobError, "Garage is already stopping"):
+            panels.power(self.panel, "garage", True, runner=run, popen=self.popen)
         self.popen.assert_not_called()
 
-    def test_a_world_that_is_already_in_the_asked_state_launches_nothing(self):
-        run = self.runner(self.world("w", running=True))
-        blockyard.minecraft_power(self.panel, "w", True, runner=run, popen=self.popen)
+    def test_an_item_that_is_already_in_the_asked_state_launches_nothing(self):
+        run = self.runner(self.item("garage", on=True), self.item("porch"))
+        panels.power(self.panel, "garage", True, runner=run, popen=self.popen)
+        panels.power(self.panel, "porch", False, runner=run, popen=self.popen)
         self.popen.assert_not_called()
 
-    def test_a_late_cancel_reports_blockyards_reason(self):
-        run = self.runner(self.world("w", running=True), fail="error: Too late to cancel: W is already shutting down\n")
+    def test_a_late_cancel_reports_the_commands_reason(self):
+        run = self.runner(self.item("garage"), fail="error: Too late to cancel: Garage is already off\n")
         with self.assertRaises(JobError) as late:
-            blockyard.minecraft_cancel(self.panel, "w", runner=run)
-        self.assertEqual(str(late.exception), "Too late to cancel: W is already shutting down")
+            panels.cancel(self.panel, "garage", runner=run)
+        self.assertEqual(str(late.exception), "Too late to cancel: Garage is already off")
 
-    def test_cancelling_an_unknown_world_is_refused_before_asking_blockyard(self):
+    def test_cancelling_an_unknown_item_is_refused_before_asking_the_command_to_cancel(self):
         asked = []
-        run = self.runner(self.world("w", running=True))
+        run = self.runner(self.item("garage"))
 
         def spy(*args):
             asked.append(args)
             return run(*args)
 
-        with self.assertRaisesRegex(JobError, "no world named 'nope'"):
-            blockyard.minecraft_cancel(self.panel, "nope", runner=spy)
-        self.assertEqual(asked, [("status", "--json")])
+        with self.assertRaisesRegex(JobError, "Rooms has no item 'nope'"):
+            panels.cancel(self.panel, "nope", runner=spy)
+        self.assertEqual(asked, [("status",)])
 
-    def test_a_launcher_that_cant_run_is_a_job_error(self):
-        with self.assertRaisesRegex(JobError, "can't run"):
-            blockyard.blockyard_status(self.panel)  # minecraft/mc doesn't exist in the temp repo
+    def test_a_status_that_isnt_the_panel_format_is_the_panels_error(self):
+        for name, stdout, expected in (
+                ("not JSON", "garage: on", "wasn't JSON"),
+                ("no items", '{"rooms": []}', "has no items list"),
+                ("no on", '{"items": [{"id": "garage", "title": "Garage"}]}', "item 1 needs"),
+                ("a busy that isn't one", '{"items": [{"id": "g", "title": "G", "on": true, "busy": "paused"}]}',
+                 "item 1 needs"),
+                ("a repeated id", json.dumps({"items": [self.item("garage"), self.item("garage")]}),
+                 "lists 'garage' twice")):
+            with self.subTest(name):
+                run = lambda *args, text=stdout: subprocess.CompletedProcess(args, 0, text, "")
+                out = panels.status(self.panel, run)
+                self.assertIn(expected, out["error"])
+                self.assertEqual(out["items"], [])
+
+    def test_a_status_has_every_key_the_page_reads_and_the_logs_tail(self):
+        self.log.parent.mkdir(parents=True)
+        self.log.write_text("== Mon 9:00 AM: Rooms on garage ==\nstarted\n")
+        out = panels.status(self.panel, self.runner(self.item("garage")))
+        self.assertEqual(set(out), {"id", "title", "about", "links", "log", "log_tail", "items", "error"})
+        self.assertEqual(set(out["items"][0]),
+                         {"id", "title", "on", "url", "busy", "cancellable", "state", "problem", "confirm_off"})
+        self.assertEqual(out["log"], "tmp/rooms/switch.log")
+        self.assertEqual(out["log_tail"], ["== Mon 9:00 AM: Rooms on garage ==", "started"])
+
+    def test_a_command_that_cant_run_is_the_panels_error(self):
+        self.assertIn("can't run", panels.status(self.panel)["error"])  # bin/rooms doesn't exist in the temp repo
 
 
 class HostGuard(unittest.TestCase):
@@ -393,20 +437,21 @@ class Routes(DashboardCase):
         return status, json.loads(raw)
 
     def test_every_route_refuses_a_foreign_host(self):
-        for path in ("/", "/jobs", "/api/jobs", "/api/jobs/minecraft", "/static/ui.css"):
+        for path in ("/", "/jobs", "/api/jobs", "/api/panels", "/static/ui.css"):
             self.assertEqual(self.ask("GET", path, host=f"evil.example:{self.port}")[0], 403, path)
 
     def test_posts_without_the_pages_header_get_403_and_never_reach_the_jobs(self):
         with mock.patch.object(registry, "set_on") as set_on, \
                 mock.patch.object(registry, "save_settings") as save_settings, \
-                mock.patch.object(blockyard, "minecraft_power") as power:
-            for path in ("/api/jobs/power", "/api/jobs/settings", "/api/jobs/minecraft"):
+                mock.patch.object(panels, "power") as power, \
+                mock.patch.object(panels, "cancel") as cancel:
+            for path in ("/api/jobs/power", "/api/jobs/settings", "/api/panels/power", "/api/panels/cancel"):
                 self.assertEqual(self.ask("POST", path)[0], 403, path)  # no X-Jobs
                 self.assertEqual(self.ask("POST", path, headers={"X-Jobs": "1", "Origin": "http://evil.example"})[0],
                                  403, path)
                 self.assertEqual(self.ask("POST", path, host=f"evil.example:{self.port}",
                                           headers={"X-Jobs": "1"})[0], 403, path)
-            for mocked in (set_on, save_settings, power):
+            for mocked in (set_on, save_settings, power, cancel):
                 mocked.assert_not_called()
 
     def test_the_old_dashboard_address_lands_on_the_jobs_page(self):
@@ -450,24 +495,31 @@ class Routes(DashboardCase):
         self.assertEqual((status, out["ok"]), (200, False))
         self.assertIn("between 0 and 1", out["error"])
 
-    def test_the_minecraft_routes_use_the_first_blockyard_panel_and_404_without_one(self):
-        code, _, raw = self.ask("GET", "/api/jobs/minecraft")  # declared in the manifest, but the launcher isn't there
+    def test_the_panel_routes_run_each_panels_command_and_ask_before_switching_off(self):
+        code, _, raw = self.ask("GET", "/api/panels")  # declared in the manifest, but the command isn't there
         self.assertEqual(code, 200)
-        self.assertIn("can't run", json.loads(raw)["error"])
-        launcher = self.repo / "minecraft/mc"
-        launcher.parent.mkdir()
-        status = {"worlds": [], "log": str(self.dir / "mc.log"), "dashboard": "http://localhost:8766/"}
-        (launcher.parent / "status.json").write_text(json.dumps(status))
-        launcher.write_text('#!/bin/sh\n[ "$1" = status ] && cat "$(dirname "$0")/status.json"\n')
-        launcher.chmod(0o755)
-        code, _, raw = self.ask("GET", "/api/jobs/minecraft")
+        found = json.loads(raw)
+        self.assertEqual([p["id"] for p in found], [f"{REPO_NAME}/rooms"])
+        self.assertIn("can't run", found[0]["error"])
+        command = self.repo / "bin/rooms"
+        command.parent.mkdir()
+        garage = {"id": "garage", "title": "Garage", "on": True, "confirm_off": "Ash is in the garage."}
+        (command.parent / "status.json").write_text(json.dumps({"items": [garage]}))
+        command.write_text('#!/bin/sh\n[ "$2" = status ] && cat "$(dirname "$0")/status.json"\n')
+        command.chmod(0o755)
+        code, _, raw = self.ask("GET", "/api/panels")
         self.assertEqual(code, 200)
-        self.assertEqual(json.loads(raw)["dashboard"], "http://localhost:8766/")
-        self.assertEqual(self.post("/api/jobs/minecraft", {"name": "nope", "on": True})[1],
-                         {"ok": False, "error": "no world named 'nope'"})
-        (self.repo / "jobs.toml").write_text(SETTINGS_MANIFEST.split("[panels.worlds]")[0])
-        self.assertEqual(self.ask("GET", "/api/jobs/minecraft")[0], 404)
-        self.assertEqual(self.ask("POST", "/api/jobs/minecraft", headers={"X-Jobs": "1"})[0], 404)
+        self.assertEqual([i["id"] for i in json.loads(raw)[0]["items"]], ["garage"])
+        power = f"{REPO_NAME}/rooms"
+        self.assertEqual(self.post("/api/panels/power", {"id": power, "item": "nope", "on": True})[1],
+                         {"ok": False, "error": "Rooms has no item 'nope'"})
+        self.assertEqual(self.post("/api/panels/power", {"id": "other/rooms", "item": "garage", "on": True})[1],
+                         {"ok": False, "error": "no panel named 'other/rooms'"})
+        self.assertEqual(self.post("/api/panels/power", {"id": power, "item": "garage", "on": False})[1],
+                         {"ok": False, "error": "Ash is in the garage.", "confirm": True})
+        self.assertFalse((self.repo / "tmp/rooms/switch.log").exists())
+        (self.repo / "jobs.toml").write_text(SETTINGS_MANIFEST.split("[panels.rooms]")[0])
+        self.assertEqual(json.loads(self.ask("GET", "/api/panels")[2]), [])
 
 
 class ServeCommand(unittest.TestCase):
