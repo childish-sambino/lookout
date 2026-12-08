@@ -1,5 +1,6 @@
 """What the Jobs page shows: every manifest's jobs with their launchd state, log tails, and settings, and the checks
-behind switching a job on or off and saving its settings. It also finds the panels of every manifest.
+behind switching a job on or off and saving its settings. It also finds the panels of every manifest. Each row
+carries its `group`, the heading the page lists it under.
 
 A job is addressed on the page as `<repo folder>/<job id>`, so two repos can both have a job called `poll`. Settings
 are the fields a job's jobs.toml lists, each a dotted path into the job's JSON config. Saving checks every value
@@ -81,7 +82,7 @@ def status(job, runner=None):
                              "value": field_value(cfg, f) if cfg is not None else None} for f in s.fields]}
                 for s in job.sections]
     config = job.rel(job.config) if job.config else None
-    return {"id": job_id(job), "repo": job.repo.name, "title": job.title, "about": job.about,
+    return {"id": job_id(job), "repo": job.repo.name, "group": job.group, "title": job.title, "about": job.about,
             "links": list(job.links), "install": agents.install_hint(job),
             "on": agents.is_on(states), "installed": all(s["installed"] for s in states), "agents": states,
             "log": ", ".join(logs), "log_tail": log_tail, "log_updated": max(mtimes) if mtimes else None,
@@ -93,7 +94,7 @@ def status(job, runner=None):
 def broken_status(error):
     """The one row a manifest that won't load gets, so it can't hide the jobs beside it."""
     repo = error.path.parent.name
-    return {"id": f"{repo}/{manifest.FILE}", "repo": repo, "title": f"{repo}/{manifest.FILE}",
+    return {"id": f"{repo}/{manifest.FILE}", "repo": repo, "group": repo, "title": f"{repo}/{manifest.FILE}",
             "about": "This manifest can't be loaded, so none of its jobs are shown.", "links": [],
             "install": f"fix {error.path}", "on": False, "installed": False, "agents": [], "log": manifest.FILE,
             "log_tail": str(error).splitlines(), "log_updated": None, "activity": "Logged", "config": None,

@@ -13,12 +13,15 @@
   table.jobs { width: 100%; max-width: 1200px; border-collapse: collapse; background: var(--panel); border-radius: 3px; }
   .jobs th { text-align: left; font-size: 13px; font-weight: 600; color: var(--dim); padding: 12px 12px 10px; border-bottom: 1px solid var(--line); }
   .jobs td { padding: 11px 12px; border-top: 1px solid var(--line); vertical-align: middle; }
-  .jobs tbody:first-of-type tr:first-child td { border-top: 0; }
+  /* A group's heading is a strip of the page showing through the table, so each group reads as its own block. */
+  .jobs tbody.group th { background: var(--ground); color: var(--bone); font-size: 17px; font-weight: 650; padding: 26px 0 8px; border-bottom: 0; }
+  .jobs tbody.group:first-of-type th { padding-top: 14px; }
+  .jobs tbody.group + tbody tr:first-child td, .jobs tbody.group + tbody:empty + tbody tr:first-child td { border-top: 0; }
   .jobs td.sw { width: 66px; padding-right: 0; }
   .jobs .name { font-weight: 650; font-size: 16px; }
   .jobs td a.ext { font-size: 14px; margin-left: 12px; white-space: nowrap; }
   /* A panel's items sit in a tinted band under its row, indented switch and all. */
-  .jobs #panels tr.item td { background: var(--ground); padding-top: 7px; padding-bottom: 7px; border-top-color: #3d4149; }
+  .jobs tbody.panels tr.item td { background: var(--ground); padding-top: 7px; padding-bottom: 7px; border-top-color: #3d4149; }
   .jobs tr.item td.sw { padding-left: 30px; width: 84px; }
   .jobs tr.item .name { display: block; font-weight: 400; font-size: 15px; }
   .jobs tr.item .name a { color: var(--bone); text-decoration-color: #80868f; }
@@ -67,7 +70,6 @@
   <table class="jobs">
     <thead><tr><th class="sw"><span class="sr">On or off</span></th><th class="job">Job</th><th>State</th><th class="sched">Schedule</th>
       <th class="last">Last activity</th><th class="acts"><span class="sr">Details</span></th></tr></thead>
-    <tbody id="panels"></tbody>
   </table>
 </main>
 <script>
@@ -138,6 +140,23 @@ function keepScrolled(pre, lines) {
   if (atBottom) pre.scrollTop = pre.scrollHeight;
 }
 
+// --- Groups: a heading over the panels and jobs that name it as their group in jobs.toml ------
+
+const groups = {};  // by name
+const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" });
+
+// The group's rows, made on first use and placed so the headings stay in alphabetical order: its panels come
+// first, then each job in the order the server lists them.
+function groupOf(name) {
+  if (groups[name]) return groups[name];
+  const head = el("tbody", { class: "group" }, el("tr", {}, el("th", { colspan: "6", scope: "rowgroup", text: name })));
+  const g = { head, panels: el("tbody", { class: "panels" }) };
+  g.last = g.panels;
+  const next = Object.keys(groups).filter((n) => byName(n, name) > 0).sort(byName)[0];
+  if (next) groups[next].head.before(head, g.panels); else $("table.jobs").append(head, g.panels);
+  return (groups[name] = g);
+}
+
 // --- Panels: a row for each item under one switch for all of them ------------------------------
 
 const panels = {};  // by panel id
@@ -190,7 +209,7 @@ function panelRows(data) {
   const links = (data.links || []).map((l) => el("a", { class: "ext", href: l.url, target: "_blank", rel: "noopener", text: l.label }));
   const head = el("tr", {}, td, el("td", {}, el("span", { class: "name", text: data.title }), ...links), p.allState,
     el("td", { class: "sched" }), el("td", { class: "last" }), el("td", { class: "acts" }, disclosure("Log", p.logRow)));
-  $("#panels").append(head, p.logRow);
+  groupOf(data.group).panels.append(head, p.logRow);
   return p;
 }
 
@@ -397,7 +416,9 @@ function render(job) {
     const links = c.links;
     body.append(el("tr", {}, td, el("td", {}, el("span", { class: "name", text: job.title }), ...links), c.stateCell, c.sched, c.last, acts),
       ...(c.settingsRow ? [c.settingsRow] : []), c.logRow);
-    $("table.jobs").append(body);
+    const g = groupOf(job.group);
+    g.last.after(body);
+    g.last = body;
     sw.addEventListener("change", async () => {
       sw.disabled = true;
       const r = await post("/api/jobs/power", { id: job.id, on: sw.checked });

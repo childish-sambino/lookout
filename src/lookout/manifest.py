@@ -75,6 +75,7 @@ class Job:
     repo: Path
     id: str
     title: str
+    group: str
     about: str
     push_app: Optional[str]
     preflight: Tuple[str, ...]
@@ -103,6 +104,7 @@ class Panel:
     repo: Path
     id: str
     title: str
+    group: str
     about: str
     command: Tuple[str, ...]
     log: Path
@@ -117,6 +119,7 @@ class Manifest:
     repo: Path
     path: Path
     label_prefix: str
+    group: str
     python: Path
     jobs: Dict[str, Job]
     panels: Dict[str, Panel]
@@ -240,9 +243,9 @@ class _Reader:
 
 AGENT_KEYS = ("name", "command", "interval", "keep_alive", "throttle", "log", "cwd", "env")
 FIELD_KEYS = ("path", "label", "kind", "help", "default", "min", "max")
-JOB_KEYS = ("title", "about", "push_app", "preflight", "config", "logs", "activity", "hidden", "links", "after_off",
-            "agents", "sections")
-PANEL_KEYS = ("title", "about", "command", "log", "links")
+JOB_KEYS = ("title", "group", "about", "push_app", "preflight", "config", "logs", "activity", "hidden", "links",
+            "after_off", "agents", "sections")
+PANEL_KEYS = ("title", "group", "about", "command", "log", "links")
 
 
 def _field(r, raw, where):
@@ -314,7 +317,7 @@ def _links(r, raw, where):
     return tuple(out)
 
 
-def _job(r, job_id, raw, label_prefix, python):
+def _job(r, job_id, raw, label_prefix, python, group):
     where = f"jobs.{job_id}"
     if not NAME.match(job_id):
         r.fail(where, f"job id {job_id!r} must be lowercase letters, digits, and hyphens")
@@ -339,7 +342,7 @@ def _job(r, job_id, raw, label_prefix, python):
     preflight = r.strings(t, "preflight", where)
     return Job(
         repo=r.repo, id=job_id, title=r.string(t, "title", where, required=True),
-        about=r.string(t, "about", where, default=""),
+        group=r.string(t, "group", where, default=group), about=r.string(t, "about", where, default=""),
         push_app=r.string(t, "push_app", where, pattern=NAME),
         preflight=r.command(preflight, f"{where}.preflight") if preflight else (),
         config=r.inside(config, f"{where}.config") if config else None,
@@ -351,13 +354,13 @@ def _job(r, job_id, raw, label_prefix, python):
         agents=agents, sections=sections, python=python)
 
 
-def _panel(r, panel_id, raw):
+def _panel(r, panel_id, raw, group):
     where = f"panels.{panel_id}"
     if not NAME.match(panel_id):
         r.fail(where, f"panel id {panel_id!r} must be lowercase letters, digits, and hyphens")
     t = r.table(raw, where, PANEL_KEYS)
     return Panel(repo=r.repo, id=panel_id, title=r.string(t, "title", where, required=True),
-                 about=r.string(t, "about", where, default=""),
+                 group=r.string(t, "group", where, default=group), about=r.string(t, "about", where, default=""),
                  command=r.command(r.strings(t, "command", where, required=True), f"{where}.command"),
                  log=r.resolve(r.string(t, "log", where, required=True)),
                  links=_links(r, t["links"], f"{where}.links") if "links" in t else ())
@@ -385,19 +388,21 @@ def load(repo):
         raise ManifestError(path, f"isn't valid TOML ({err})") from None
     r = _Reader(path, repo)
     r.table(data, "", ("repo", "jobs", "panels"))
-    head = r.table(data.get("repo", {}), "repo", ("label_prefix", "python"))
+    head = r.table(data.get("repo", {}), "repo", ("label_prefix", "python", "group"))
     label_prefix = r.string(head, "label_prefix", "repo", required=True)
+    group = r.string(head, "group", "repo", default=repo.name)  # the heading its jobs and panels sit under
     python = r.resolve(r.string(head, "python", "repo", default=DEFAULT_PYTHON))  # {python} isn't defined yet here
     r.values["python"] = str(python)
-    jobs = {job_id: _job(r, job_id, raw, label_prefix, python) for job_id, raw in _tables(r, data, "jobs")}
-    panels = {pid: _panel(r, pid, raw) for pid, raw in _tables(r, data, "panels")}
+    jobs = {job_id: _job(r, job_id, raw, label_prefix, python, group) for job_id, raw in _tables(r, data, "jobs")}
+    panels = {pid: _panel(r, pid, raw, group) for pid, raw in _tables(r, data, "panels")}
     seen = {}
     for job in jobs.values():
         for agent in job.agents:
             if agent.label in seen:
                 r.fail(f"jobs.{job.id}.agents", f"label {agent.label} is already used by jobs.{seen[agent.label]}")
             seen[agent.label] = job.id
-    return Manifest(repo=repo, path=path, label_prefix=label_prefix, python=python, jobs=jobs, panels=panels)
+    return Manifest(repo=repo, path=path, label_prefix=label_prefix, group=group, python=python, jobs=jobs,
+                    panels=panels)
 
 
 def job(repo, job_id):

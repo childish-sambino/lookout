@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from lookout import manifest
-from support import RepoCase
+from support import FIXTURE, REPO_NAME, RepoCase
 
 
 class LoadTest(RepoCase):
@@ -56,6 +56,21 @@ class LoadTest(RepoCase):
         self.assertEqual(rooms.rel(rooms.log), "tmp/rooms/switch.log")
         self.assertEqual(rooms.links, ({"label": "Open", "url": "http://localhost:9000/"},))
         self.assertEqual(manifest.job(self.repo, "solo"), solo)
+
+    def test_a_group_comes_from_the_job_or_panel_then_the_repo_then_the_folder_name(self):
+        m = manifest.load(self.repo)
+        self.assertEqual((m.group, m.jobs["watch"].group, m.jobs["solo"].group, m.panels["rooms"].group),
+                         (REPO_NAME,) * 4)
+
+        text = FIXTURE.replace('label_prefix = "test.lookout"', 'label_prefix = "test.lookout"\ngroup = "Home"')
+        text = text.replace('[jobs.solo]\ntitle = "Solo"', '[jobs.solo]\ntitle = "Solo"\ngroup = "Dev server"')
+        (self.repo / "jobs.toml").write_text(text)
+        m = manifest.load(self.repo)
+        self.assertEqual((m.group, m.jobs["watch"].group, m.jobs["solo"].group, m.panels["rooms"].group),
+                         ("Home", "Home", "Dev server", "Home"))
+
+        (self.repo / "jobs.toml").write_text(text.replace('[panels.rooms]', '[panels.rooms]\ngroup = "Lights"'))
+        self.assertEqual(manifest.load(self.repo).panels["rooms"].group, "Lights")
 
     def test_a_missing_job_or_manifest_is_a_manifest_error_naming_the_file(self):
         with self.assertRaisesRegex(manifest.ManifestError, "no job named 'nope'; the jobs are: watch, solo"):

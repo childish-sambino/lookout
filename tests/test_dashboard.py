@@ -67,7 +67,7 @@ log = "tmp/rooms.log"
 """
 
 # Fields the page's script reads from each job.
-ROW_KEYS = {"id", "repo", "title", "about", "links", "install", "on", "installed", "agents", "log", "log_tail",
+ROW_KEYS = {"id", "repo", "group", "title", "about", "links", "install", "on", "installed", "agents", "log", "log_tail",
             "log_updated", "activity", "config", "config_missing", "config_error", "sections"}
 
 
@@ -187,7 +187,7 @@ class RowsTest(DashboardCase):
     def test_a_row_has_every_field_the_page_reads(self):
         row = self.rows()[f"{REPO_NAME}/watch"]
         self.assertEqual(set(row), ROW_KEYS)
-        self.assertEqual(row["repo"], REPO_NAME)
+        self.assertEqual((row["repo"], row["group"]), (REPO_NAME, REPO_NAME))
         self.assertEqual(row["install"], f"cd '{self.repo}' && .venv/bin/lookout install watch")
         self.assertEqual(row["config"], "data/watch/config.json")
         self.assertEqual(row["log"], "tmp/watch/poll.log")
@@ -226,6 +226,7 @@ class RowsTest(DashboardCase):
         row = rows[0]
         self.assertEqual(set(row), ROW_KEYS)
         self.assertEqual((row["on"], row["installed"], row["sections"], row["agents"]), (False, False, [], []))
+        self.assertEqual(row["group"], "broken")
         self.assertEqual(row["install"], f"fix {broken / 'jobs.toml'}")
         self.assertIn("isn't valid TOML", "\n".join(row["log_tail"]))
         with self.assertRaisesRegex(JobError, "no job named"):
@@ -355,7 +356,8 @@ class Panels(RepoCase):
         self.log.parent.mkdir(parents=True)
         self.log.write_text("== Mon 9:00 AM: Rooms on garage ==\nstarted\n")
         out = panels.status(self.panel, self.runner(self.item("garage")))
-        self.assertEqual(set(out), {"id", "title", "about", "links", "log", "log_tail", "items", "error"})
+        self.assertEqual(set(out), {"id", "group", "title", "about", "links", "log", "log_tail", "items", "error"})
+        self.assertEqual(out["group"], REPO_NAME)
         self.assertEqual(set(out["items"][0]),
                          {"id", "title", "on", "url", "busy", "cancellable", "state", "problem", "confirm_off"})
         self.assertEqual(out["log"], "tmp/rooms/switch.log")

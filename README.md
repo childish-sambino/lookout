@@ -39,9 +39,12 @@ One file per repo, at the repo root.
 [repo]
 label_prefix = "io.github.example.myrepo"  # required; an agent's label is <label_prefix>.<agent name>
 python = ".venv/bin/python"                # optional; this default is what {python} expands to
+group = "Houses"                           # optional; the Jobs page heading for this repo's jobs and panels
+                                           # (default: the repo folder's name)
 
 [jobs.<id>]                        # id: [a-z0-9][a-z0-9-]*
 title = "Deal watch"               # required
+group = "Houses"                   # optional; a heading of its own for this job (default: the repo's group)
 about = "..."                      # optional, shown on the Jobs page
 push_app = "my-app"                # optional; Pushover app for the job's pushes and crash pushes (none = shared "jobs")
 preflight = ["{python}", "-I", "scripts/x.py", "preflight"]  # optional; run from the repo before anything stops
@@ -92,7 +95,7 @@ WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, 
 Unknown keys are errors, which catches typos. So are duplicate labels, a `config` or `logs` path that is absolute or
 contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field kind.
 
-`about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for [the Jobs page](#the-jobs-page).
+`group`, `about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for [the Jobs page](#the-jobs-page).
 
 ### A worked example
 
@@ -226,6 +229,10 @@ never shows beside the real one. Everything is read again on every request, so a
 next refresh. A manifest that doesn't load becomes one error row, with the error as its log, and the jobs beside it
 still show. To keep the page running, declare it as a job in one repo's `jobs.toml` (`command = ["{python}", "-I",
 "-m", "lookout", "serve", "--scan", "{repo}/.."]`, `keep_alive = true`, `hidden = true`) and `lookout install` it.
+
+The page lists jobs and panels under group headings, in alphabetical order. A repo's jobs and panels share one
+group, named by `group` under `[repo]` or else by the repo folder's name. A job or a panel with its own `group` sits
+under that heading instead, so one repo can hold unrelated jobs and two repos can share a heading.
 
 A job is addressed as `<repo folder>/<job id>`, so two repos can both have a job called `poll`. The page's
 power switch runs the same code as `lookout on` and `lookout off`, including `after_off`.

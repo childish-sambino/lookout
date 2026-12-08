@@ -77,7 +77,8 @@ def items(panel, runner=None):
 
 def status(panel, runner=None):
     """The panel as the page shows it: its items or the error that stopped them, and the tail of its log."""
-    out = {"id": registry.panel_id(panel), "title": panel.title, "about": panel.about, "links": list(panel.links),
+    out = {"id": registry.panel_id(panel), "group": panel.group, "title": panel.title, "about": panel.about,
+           "links": list(panel.links),
            "log": panel.rel(panel.log), "items": [], "error": None}
     try:
         out["items"] = items(panel, runner)
