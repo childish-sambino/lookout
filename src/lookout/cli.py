@@ -1,13 +1,16 @@
-"""The lookout command: list, check, install, uninstall, on, off, secret, serve, and push.
+"""The lookout command: list, check, install, uninstall, on, off, deploy, secret, serve, and push.
 
     .venv/bin/lookout list                  each job in the repo's jobs.toml, on or off, with its agents' state
     .venv/bin/lookout check                 validate jobs.toml and the files it names
     .venv/bin/lookout install JOB [--off]   write the job's units and start its agents (--off leaves them off)
+    .venv/bin/lookout install --all         the same for every job that runs on this machine (its `hosts`)
     .venv/bin/lookout uninstall JOB         stop the job's agents and remove their units
     .venv/bin/lookout on JOB | off JOB      switch an installed job's agents on or off
+    .venv/bin/lookout deploy HOST           copy the repo and lookout to HOST and install its jobs there
+                                            (--job ID, --off, --overwrite-files, --update-secrets, --dry-run)
     .venv/bin/lookout secret set NAME       store a secret in ~/.config/lookout/secrets (Linux; the value is
                                             prompted for, or read from stdin when it's piped)
-    .venv/bin/lookout secret list [PREFIX]  the stored secret names (Linux)
+    .venv/bin/lookout secret list [PREFIX]  the stored secret names
     .venv/bin/lookout serve --scan DIR      the Jobs page for every jobs.toml under DIR (--repo DIR, --port N)
     .venv/bin/lookout push --title T --message M --app NAME
 
@@ -21,7 +24,7 @@ import json
 import sys
 from pathlib import Path
 
-from lookout import agents, joblog, keychain, machine, manifest, push
+from lookout import agents, deploy, joblog, keychain, machine, manifest, push
 from lookout.dashboard import server
 
 log = joblog.get("cli")
@@ -48,7 +51,35 @@ def check(m):
                 errors.append(f"{where}: {arg} doesn't exist under {base}")
         if not Path(command[0]).exists():
             warnings.append(f"{where}: {command[0]} doesn't exist yet")
+    try:
+        here, known = machine.name(), machine.known_hosts()
+    except machine.ConfigError as err:
+        errors.append(str(err))
+        here = machine.default_name()
+        known = {here} if here else set()
+    config_file = "~/.config/lookout/config.toml"
+    for kind, item in [("jobs", j) for j in m.jobs.values()] + [("panels", p) for p in m.panels.values()]:
+        for name in (item.hosts or ()):
+            if name not in known:
+                warnings.append(f"{kind}.{item.id}.hosts: {name!r} isn't this machine ({here or 'unnamed'}) or a "
+                                f"host in {config_file}")
     for job in m.jobs.values():
+        if not machine.runs_on(job.hosts, here) and any(agents.installed(a) for a in job.agents):
+            warnings.append(f"jobs.{job.id}: runs on {', '.join(job.hosts)} but is installed here; remove it with: "
+                            f"lookout uninstall {job.id}")
+        for entry in job.secrets:
+            try:
+                if entry.endswith("*"):
+                    if not keychain.names(entry[:-1]):
+                        warnings.append(f"jobs.{job.id}.secrets: no secret matches {entry}")
+                elif not keychain.exists(entry):
+                    warnings.append(f"jobs.{job.id}.secrets: {entry} is missing from {keychain.where()}; store it "
+                                    f"with: {keychain.store_hint(entry)}")
+            except keychain.SecretError as err:
+                warnings.append(f"jobs.{job.id}.secrets: {err}")
+        for path in job.files:
+            if not path.exists():
+                warnings.append(f"jobs.{job.id}.files: {job.rel(path)} doesn't exist here")
         if job.config is not None:
             if not job.config.exists():
                 warnings.append(f"jobs.{job.id}.config: {job.rel(job.config)} doesn't exist yet")
@@ -85,10 +116,12 @@ def _job(args):
 
 def cmd_list(args):
     m = _load(args)
+    here = machine.name()
     for job in m.jobs.values():
         states = agents.statuses(job)
         state = "on" if agents.is_on(states) else "off" if all(s["installed"] for s in states) else "not installed"
-        print(f"{job.id}: {state}" + (" (hidden)" if job.hidden else ""))
+        elsewhere = "" if machine.runs_on(job.hosts, here) else f" (runs on {', '.join(job.hosts)})"
+        print(f"{job.id}: {state}" + (" (hidden)" if job.hidden else "") + elsewhere)
         for s in states:
             detail = s.get("state") or ("loaded" if s["loaded"] else "not loaded")
             flags = (["disabled"] if s["disabled"] else []) + ([] if s["installed"] else ["not installed"])
@@ -112,12 +145,28 @@ def cmd_check(args):
     return 0
 
 
-def cmd_install(args):
-    job = _job(args)
-    for path in agents.install(job, start=not args.off):
+def _install_one(job, off):
+    for path in agents.install(job, start=not off):
         print(f"wrote {path}")
-    print(f"{job.id} is installed and {'off' if args.off else 'on'}")
-    return 0
+    print(f"{job.id} is installed and {'off' if off else 'on'}")
+
+
+def cmd_install(args):
+    if not args.all:
+        _install_one(_job(args), args.off)
+        return 0
+    here = machine.name()
+    failed = False
+    for job in _load(args).jobs.values():  # hidden jobs too
+        if not machine.runs_on(job.hosts, here):
+            print(f"skipped {job.id}: runs on {', '.join(job.hosts)}")
+            continue
+        try:
+            _install_one(job, args.off)
+        except agents.JobError as err:
+            log.error(f"{job.id}: {err}")
+            failed = True
+    return 1 if failed else 0
 
 
 def cmd_uninstall(args):
@@ -152,6 +201,20 @@ def cmd_secret_list(args):
     return 0
 
 
+def cmd_deploy(args):
+    return deploy.deploy(args.repo or manifest.find_repo(), args.host, only=args.job, start=not args.off,
+                         overwrite_files=args.overwrite_files, update_secrets=args.update_secrets,
+                         dry_run=args.dry_run)
+
+
+def cmd_receive(args):
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        raise deploy.DeployError("bad deploy payload") from None
+    return deploy.receive(payload, args.repo or manifest.find_repo())
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="lookout", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -162,7 +225,8 @@ def build_parser():
     sub.add_parser("list", parents=[common], help="each job, on or off, with its agents' state").set_defaults(run=cmd_list)
     sub.add_parser("check", parents=[common], help="validate jobs.toml and the files it names").set_defaults(run=cmd_check)
     p = sub.add_parser("install", parents=[common], help="write a job's units and start its agents")
-    p.add_argument("job")
+    p.add_argument("job", nargs="?")
+    p.add_argument("--all", action="store_true", help="install every job that runs on this machine, skipping the rest")
     p.add_argument("--off", action="store_true", help="write the units but leave the agents off")
     p.set_defaults(run=cmd_install)
     p = sub.add_parser("uninstall", parents=[common], help="stop a job's agents and remove their units")
@@ -172,7 +236,20 @@ def build_parser():
         p = sub.add_parser(name, parents=[common], help=f"switch an installed job {name}")
         p.add_argument("job")
         p.set_defaults(run=cmd_switch)
-    secret = sub.add_parser("secret", help="store and list the secrets in ~/.config/lookout/secrets (Linux)")
+    p = sub.add_parser("deploy", parents=[common], help="copy the repo and lookout to another machine and install "
+                                                         "its jobs there")
+    p.add_argument("host", help="a [hosts.<name>] in ~/.config/lookout/config.toml")
+    p.add_argument("--job", action="append", default=[], metavar="ID",
+                   help="deploy only this job and its files (repeatable); the default is every job that runs there")
+    p.add_argument("--off", action="store_true",
+                   help="install the jobs added now off; jobs already installed there keep their state")
+    p.add_argument("--overwrite-files", action="store_true",
+                   help="replace the target's copy of each deployed job's config and files (needs --job once the repo is "
+                        "there)")
+    p.add_argument("--update-secrets", action="store_true", help="replace secrets the target already has")
+    p.add_argument("--dry-run", action="store_true", help="print the commands without running any (secrets hidden)")
+    p.set_defaults(run=cmd_deploy)
+    secret = sub.add_parser("secret", help="store and list secrets (stored in ~/.config/lookout/secrets on Linux)")
     secret_sub = secret.add_subparsers(dest="secret_command", required=True)
     p = secret_sub.add_parser("set", help="store a secret, prompting for its value or reading it from stdin")
     p.add_argument("name")
@@ -191,10 +268,20 @@ def main(argv=None):
         return push.main(argv[1:])
     if argv and argv[0] == "serve":
         return server.main(argv[1:])
-    args = build_parser().parse_args(argv)
+    if argv and argv[0] == "_receive":  # the target's half of a deploy; kept out of --help
+        receiver = argparse.ArgumentParser(prog="lookout _receive")
+        receiver.add_argument("--repo", type=Path)
+        args = receiver.parse_args(argv[1:])
+        args.run = cmd_receive
+    else:
+        parser = build_parser()
+        args = parser.parse_args(argv)
+        if args.command == "install" and bool(args.job) == args.all:
+            parser.error("name one job, or pass --all")
     try:
         return args.run(args)
-    except (manifest.ManifestError, agents.JobError, keychain.SecretError) as err:
+    except (manifest.ManifestError, agents.JobError, keychain.SecretError, machine.ConfigError,
+            deploy.DeployError) as err:
         log.error(str(err))
         return 1
 

@@ -21,6 +21,7 @@ FILE = "jobs.toml"
 DEFAULT_PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 DEFAULT_PYTHON = ".venv/bin/python"
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SECRET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\*?$")  # a secret name, or a prefix ending in *
 FIELD_KINDS = ("bool", "int", "float", "list")
 
 
@@ -89,6 +90,9 @@ class Job:
     agents: Tuple[Agent, ...]
     sections: Tuple[Section, ...]
     python: Path
+    hosts: Optional[Tuple[str, ...]] = None  # None: every machine
+    secrets: Tuple[str, ...] = ()  # names (or `prefix*`) the job needs on a machine it's deployed to
+    files: Tuple[Path, ...] = ()  # gitignored files or folders the job needs on a new machine
 
     def agent(self, name):
         for agent in self.agents:
@@ -110,6 +114,7 @@ class Panel:
     command: Tuple[str, ...]
     log: Path
     links: tuple
+    hosts: Optional[Tuple[str, ...]] = None  # None: every machine
 
     def rel(self, path):
         return _relative(self.repo, path)
@@ -124,6 +129,7 @@ class Manifest:
     python: Path
     jobs: Dict[str, Job]
     panels: Dict[str, Panel]
+    setup: Optional[Tuple[str, ...]] = None  # shell lines that build the venv on a deploy target; None: the default
 
 
 def expand(text, values, fail):
@@ -210,8 +216,8 @@ class _Reader:
             self.fail(here, "must be a positive whole number")
         return value
 
-    def strings(self, table, key, where, *, required=False):
-        """A non-empty list of strings, expanded."""
+    def strings(self, table, key, where, *, required=False, expand=True):
+        """A non-empty list of strings, expanded unless expand is false."""
         here = f"{where}.{key}"
         if key not in table:
             if required:
@@ -220,7 +226,18 @@ class _Reader:
         value = table[key]
         if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
             self.fail(here, "must be a non-empty list of strings")
-        return [self.expand(item, here) for item in value]
+        return [self.expand(item, here) if expand else item for item in value]
+
+    def hosts(self, table, key, where):
+        """None when absent, else a tuple of machine names."""
+        names = self.strings(table, key, where)
+        if names is None:
+            return None
+        for name in names:
+            if not NAME.match(name):
+                self.fail(f"{where}.{key}", f"{name!r} must be lowercase letters, digits, and hyphens, starting "
+                                            "with a letter or digit")
+        return tuple(names)
 
     def resolve(self, text):
         """A path resolved against the repo when it's relative."""
@@ -245,8 +262,8 @@ class _Reader:
 AGENT_KEYS = ("name", "command", "interval", "keep_alive", "throttle", "log", "cwd", "env")
 FIELD_KEYS = ("path", "label", "kind", "help", "default", "min", "max")
 JOB_KEYS = ("title", "group", "about", "push_app", "preflight", "config", "logs", "activity", "hidden", "links",
-            "after_off", "agents", "sections")
-PANEL_KEYS = ("title", "group", "about", "command", "log", "links")
+            "after_off", "agents", "sections", "hosts", "secrets", "files")
+PANEL_KEYS = ("title", "group", "about", "command", "log", "links", "hosts")
 
 
 def _field(r, raw, where):
@@ -341,6 +358,12 @@ def _job(r, job_id, raw, label_prefix, python, group):
     if not isinstance(after_off, list):
         r.fail(f"{where}.after_off", "must be a list of commands")
     preflight = r.strings(t, "preflight", where)
+    secrets = r.strings(t, "secrets", where) or []
+    for name in secrets:
+        if not SECRET.match(name):
+            r.fail(f"{where}.secrets", f"{name!r} must be letters, digits, dots, underscores, and hyphens, "
+                                       "starting with a letter or digit, and may end in * to match a prefix")
+    files = r.strings(t, "files", where) or []
     return Job(
         repo=r.repo, id=job_id, title=r.string(t, "title", where, required=True),
         group=r.string(t, "group", where, default=group), about=r.string(t, "about", where, default=""),
@@ -352,7 +375,8 @@ def _job(r, job_id, raw, label_prefix, python, group):
         links=_links(r, t["links"], f"{where}.links") if "links" in t else (),
         after_off=tuple(r.command(r.strings({"c": c}, "c", f"{where}.after_off[{i}]", required=True),
                                   f"{where}.after_off[{i}]") for i, c in enumerate(after_off)),
-        agents=agents, sections=sections, python=python)
+        agents=agents, sections=sections, python=python, hosts=r.hosts(t, "hosts", where),
+        secrets=tuple(secrets), files=tuple(r.inside(f, f"{where}.files") for f in files))
 
 
 def _panel(r, panel_id, raw, group):
@@ -364,7 +388,8 @@ def _panel(r, panel_id, raw, group):
                  group=r.string(t, "group", where, default=group), about=r.string(t, "about", where, default=""),
                  command=r.command(r.strings(t, "command", where, required=True), f"{where}.command"),
                  log=r.resolve(r.string(t, "log", where, required=True)),
-                 links=_links(r, t["links"], f"{where}.links") if "links" in t else ())
+                 links=_links(r, t["links"], f"{where}.links") if "links" in t else (),
+                 hosts=r.hosts(t, "hosts", where))
 
 
 def _tables(r, data, key):
@@ -389,11 +414,12 @@ def load(repo):
         raise ManifestError(path, f"isn't valid TOML ({err})") from None
     r = _Reader(path, repo)
     r.table(data, "", ("repo", "jobs", "panels"))
-    head = r.table(data.get("repo", {}), "repo", ("label_prefix", "python", "group"))
+    head = r.table(data.get("repo", {}), "repo", ("label_prefix", "python", "group", "setup"))
     label_prefix = r.string(head, "label_prefix", "repo", required=True)
     group = r.string(head, "group", "repo", default=repo.name)  # the heading its jobs and panels sit under
     python = r.resolve(r.string(head, "python", "repo", default=DEFAULT_PYTHON))  # {python} isn't defined yet here
     r.values["python"] = str(python)
+    setup = r.strings(head, "setup", "repo", expand=False)  # remote shell lines, so {repo} would be the wrong path
     jobs = {job_id: _job(r, job_id, raw, label_prefix, python, group) for job_id, raw in _tables(r, data, "jobs")}
     panels = {pid: _panel(r, pid, raw, group) for pid, raw in _tables(r, data, "panels")}
     seen = {}
@@ -403,7 +429,7 @@ def load(repo):
                 r.fail(f"jobs.{job.id}.agents", f"label {agent.label} is already used by jobs.{seen[agent.label]}")
             seen[agent.label] = job.id
     return Manifest(repo=repo, path=path, label_prefix=label_prefix, group=group, python=python, jobs=jobs,
-                    panels=panels)
+                    panels=panels, setup=tuple(setup) if setup else None)
 
 
 def job(repo, job_id):

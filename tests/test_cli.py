@@ -7,7 +7,8 @@ import unittest
 from unittest import mock
 
 from lookout import cli, keychain, launchd, manifest
-from support import RepoCase
+from support import FIXTURE, RepoCase
+from test_agents import FakeLaunchctl
 
 
 class CliCase(RepoCase):
@@ -63,6 +64,123 @@ class CheckTest(CliCase):
         code, out, err = self.run_cli("check", "--repo", str(self.repo))
         self.assertEqual((code, out), (1, ""))
         self.assertEqual(err, f"error: {self.repo / 'jobs.toml'}: repo: missing required key 'label_prefix'\n")
+
+
+# The fixture with `solo` pinned to the server and `watch`'s preflight dropped (it would run the stand-in python).
+SERVER_JOB = FIXTURE.replace('preflight = ["{python}", "-I", "scripts/watch.py", "preflight"]\n', "").replace(
+    '[jobs.solo]\ntitle = "Solo"', '[jobs.solo]\ntitle = "Solo"\nhosts = ["server"]')
+
+
+class HostsTest(CliCase):
+    manifest_text = SERVER_JOB
+
+    def setUp(self):
+        super().setUp()
+        self.fake = FakeLaunchctl()
+        for patcher in (mock.patch.object(launchd, "AGENTS", self.launch_agents),
+                        mock.patch.object(launchd, "run", self.fake)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_installing_a_job_pinned_to_another_machine_is_refused_before_launchd_is_touched(self):
+        code, out, err = self.run_cli("install", "solo", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("solo runs on server, and this machine is mac", err)
+        self.assertEqual(self.fake.calls, [])
+
+    def test_install_all_installs_what_runs_here_and_skips_the_rest(self):
+        code, out, err = self.run_cli("install", "--all", "--repo", str(self.repo))
+        self.assertEqual(code, 0, err)
+        self.assertIn("skipped solo: runs on server", out)
+        self.assertIn("watch is installed and on", out)
+        self.assertEqual(self.fake.loaded, {"test.lookout.helper", "test.lookout.poll"})
+
+    def test_install_all_goes_on_after_a_job_fails_and_exits_1(self):
+        (self.repo / ".venv/bin/python").unlink()  # watch can't run without its venv
+        text = SERVER_JOB.replace('hosts = ["server"]\n', "")
+        (self.repo / "jobs.toml").write_text(text)
+        code, out, err = self.run_cli("install", "--all", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("error: watch: ", err)
+        self.assertIn("solo is installed and on", out)
+
+    def test_a_job_and_all_together_or_neither_is_a_usage_error(self):
+        for argv in (("install", "watch", "--all"), ("install",)):
+            with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+                cli.main(list(argv) + ["--repo", str(self.repo)])
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_list_marks_a_job_that_runs_elsewhere(self):
+        self.fake.loaded = set()
+        code, out, err = self.run_cli("list", "--repo", str(self.repo))
+        self.assertIn("solo: not installed (runs on server)", out)
+        self.assertNotIn("watch: not installed (runs on", out)
+
+    def test_check_warns_about_a_host_nobody_knows_and_a_job_installed_where_it_no_longer_runs(self):
+        (self.repo / "jobs.toml").write_text(SERVER_JOB.replace('hosts = ["server"]', 'hosts = ["sever"]'))
+        errors, warnings = cli.check(manifest.load(self.repo))
+        self.assertEqual(errors, [])
+        self.assertIn("jobs.solo.hosts: 'sever' isn't this machine (mac) or a host in ~/.config/lookout/config.toml",
+                      warnings)
+        self.launch_agents.mkdir()
+        (self.launch_agents / "test.lookout.solo.plist").write_text("")
+        _, warnings = cli.check(manifest.load(self.repo))
+        self.assertIn("jobs.solo: runs on sever but is installed here; remove it with: lookout uninstall solo",
+                      warnings)
+
+    def test_check_knows_the_deploy_targets_and_panels_with_hosts_are_checked_too(self):
+        (self.config_dir).mkdir()
+        (self.config_dir / "config.toml").write_text('[hosts.server]\naddress = "203.0.113.10"\nuser = "jobs"\n')
+        text = SERVER_JOB.replace('[panels.rooms]\n', '[panels.rooms]\nhosts = ["mac", "pi"]\n')
+        (self.repo / "jobs.toml").write_text(text)
+        _, warnings = cli.check(manifest.load(self.repo))
+        self.assertEqual([w for w in warnings if ".hosts" in w],
+                         ["panels.rooms.hosts: 'pi' isn't this machine (mac) or a host in "
+                          "~/.config/lookout/config.toml"])
+
+    def test_a_server_that_was_deployed_to_knows_the_mac_without_a_stub_for_it(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "config.toml").write_text('name = "server"\n')
+        (self.repo / "jobs.toml").write_text(SERVER_JOB.replace('hosts = ["server"]', 'hosts = ["mac"]'))
+        _, warnings = cli.check(manifest.load(self.repo))
+        self.assertTrue(any("'mac' isn't this machine (server)" in w for w in warnings))
+        (self.config_dir / "config.toml").write_text('name = "server"\nknown_hosts = ["mac"]\n')
+        _, warnings = cli.check(manifest.load(self.repo))
+        self.assertFalse(any(".hosts" in w for w in warnings))
+
+    def test_a_config_that_does_not_parse_is_a_check_error_and_a_command_error(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "config.toml").write_text('colour = "red"\n')
+        errors, _ = cli.check(manifest.load(self.repo))
+        self.assertEqual(len(errors), 1)
+        self.assertIn("colour", errors[0])
+        code, out, err = self.run_cli("list", "--repo", str(self.repo))
+        self.assertEqual(code, 1)
+        self.assertIn("unknown key 'colour'", err)
+
+
+class SecretsAndFilesTest(CliCase):
+    manifest_text = FIXTURE.replace('[jobs.solo]\ntitle = "Solo"', '[jobs.solo]\ntitle = "Solo"\n'
+                                    'secrets = ["gmail-app-password", "duolingo-token-*", "kept"]\n'
+                                    'files = ["data/state.json", "data/kids"]')
+
+    def test_check_warns_for_a_missing_exact_secret_an_unmatched_prefix_and_a_missing_file(self):
+        (self.repo / "data/kids").mkdir(parents=True)
+        keychain.exists.side_effect = lambda name: name in ("kept", "pushover-user", "pushover-token-demo")
+        with mock.patch.object(keychain, "names", return_value=[]) as names:
+            errors, warnings = cli.check(manifest.load(self.repo))
+        names.assert_called_once_with("duolingo-token-")
+        self.assertEqual(errors, [])
+        self.assertIn("jobs.solo.secrets: gmail-app-password is missing from the Keychain; store it with: "
+                      'security add-generic-password -U -a "$USER" -s gmail-app-password -w', warnings)
+        self.assertIn("jobs.solo.secrets: no secret matches duolingo-token-*", warnings)
+        self.assertIn("jobs.solo.files: data/state.json doesn't exist here", warnings)
+        self.assertFalse(any("kept" in w or "data/kids" in w for w in warnings))
+
+    def test_a_matching_prefix_is_quiet(self):
+        with mock.patch.object(keychain, "names", return_value=["duolingo-token-a"]):
+            _, warnings = cli.check(manifest.load(self.repo))
+        self.assertFalse(any("duolingo" in w for w in warnings))
 
 
 class CommandTest(CliCase):

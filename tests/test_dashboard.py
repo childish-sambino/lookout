@@ -16,7 +16,7 @@ from unittest import mock
 from lookout import agents, cli, launchd, manifest
 from lookout.dashboard import panels, registry, server
 from lookout.dashboard.registry import JobError, Sources
-from support import FIXTURE, REPO_NAME, RepoCase
+from support import FIXTURE, REPO_NAME, RepoCase, pin
 from test_agents import FakeLaunchctl, no_sleep
 
 # The fixture plus two more settings: a bounded hour, and a number with only a floor.
@@ -241,6 +241,37 @@ class RowsTest(DashboardCase):
             registry.set_on(self.sources, "other/quiet", False, self.fake)
         self.assertEqual(self.fake.calls, [])
 
+    def pin_to_server(self):
+        text = SETTINGS_MANIFEST.replace('[jobs.solo]\ntitle = "Solo"', '[jobs.solo]\ntitle = "Solo"\nhosts = ["server"]')
+        (self.repo / "jobs.toml").write_text(text.replace('[panels.rooms]\n', '[panels.rooms]\nhosts = ["server"]\n'))
+
+    def test_a_job_that_runs_only_elsewhere_is_absent_until_it_is_installed_here_and_then_cant_be_switched_on(self):
+        self.pin_to_server()
+        self.assertNotIn(f"{REPO_NAME}/solo", self.rows())
+        with self.assertRaisesRegex(JobError, "no job named"):
+            registry.find(self.sources, f"{REPO_NAME}/solo")
+        self.launch_agents.mkdir()
+        (self.launch_agents / "test.lookout.solo.plist").write_text("")
+        self.assertIn(f"{REPO_NAME}/solo", self.rows())
+        with self.assertRaisesRegex(JobError, "solo runs on server, and this machine is mac"):
+            registry.set_on(self.sources, f"{REPO_NAME}/solo", True, self.fake)
+        self.assertEqual([c for c in self.fake.calls if c[0] in ("bootstrap", "enable")], [])
+        self.fake.loaded = {"test.lookout.solo"}
+        self.assertFalse(registry.set_on(self.sources, f"{REPO_NAME}/solo", False, self.fake, no_sleep)["on"])
+
+    def test_a_panel_that_runs_only_elsewhere_is_absent(self):
+        self.pin_to_server()
+        self.assertEqual([registry.panel_id(p) for p in registry.all_panels(self.sources)], ["other/rooms"])
+
+    def test_a_config_the_page_cant_read_is_the_first_row_and_the_jobs_still_list(self):
+        self.config_dir.mkdir()
+        (self.config_dir / "config.toml").write_text('colour = "red"\n')
+        rows = registry.all_status(self.sources, self.fake)
+        self.assertEqual([r["id"] for r in rows][:2], ["lookout/config.toml", f"{REPO_NAME}/watch"])
+        self.assertEqual(set(rows[0]), ROW_KEYS)
+        self.assertIn("unknown key 'colour'", "\n".join(rows[0]["log_tail"]))
+        self.assertEqual(len(rows), 4)
+
     def test_each_log_shows_under_its_own_heading(self):
         text = SETTINGS_MANIFEST.replace('logs = ["tmp/watch/poll.log"]',
                                          'logs = ["tmp/watch/poll.log", "tmp/helper/serve.log"]')
@@ -390,6 +421,24 @@ class HostGuard(unittest.TestCase):
                                            port=9100))
 
 
+class AllowedHosts(unittest.TestCase):
+    """Through `tailscale serve` the page's own name is a configured host, and its changes come from an https origin."""
+
+    name = "server.example.ts.net"
+    headers = {"Host": name, "X-Jobs": "1", "Origin": f"https://{name}"}
+
+    def test_a_configured_host_and_its_https_origin_are_accepted(self):
+        self.assertTrue(server.request_ok(self.headers, allowed=(self.name,)))
+        self.assertTrue(server.host_ok({"Host": self.name}, allowed=(self.name,)))
+
+    def test_without_the_config_the_same_request_is_refused(self):
+        self.assertFalse(server.request_ok(self.headers))
+        self.assertFalse(server.host_ok({"Host": self.name}))
+
+    def test_an_allowed_host_with_a_foreign_origin_is_refused(self):
+        self.assertFalse(server.request_ok({**self.headers, "Origin": "https://evil.example"}, allowed=(self.name,)))
+
+
 class StaticFiles(unittest.TestCase):
     def test_only_the_page_assets_under_static_are_served(self):
         css, kind = server.static_file("ui.css")
@@ -529,6 +578,21 @@ class ServeCommand(unittest.TestCase):
         with mock.patch.object(server, "main", return_value=0) as main:
             self.assertEqual(cli.main(["serve", "--scan", "/ws", "--port", "9000"]), 0)
         main.assert_called_once_with(["--scan", "/ws", "--port", "9000"])
+
+    def test_serve_still_starts_when_config_toml_is_broken_and_accepts_only_local_names(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        config = pin(self, "darwin", Path(tmp.name) / "config")
+        config.mkdir()
+        (config / "config.toml").write_text('colour = "red"\n')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(server, "make_handler", return_value=BaseHTTPRequestHandler) as make, \
+                mock.patch.object(server.ThreadingHTTPServer, "serve_forever", side_effect=KeyboardInterrupt):
+            code = server.main(["--repo", tmp.name, "--port", "0"])
+        self.assertEqual(code, 0)
+        self.assertEqual(make.call_args.kwargs["allowed"], ())
+        self.assertIn("unknown key 'colour'", err.getvalue())
 
     def test_serve_needs_somewhere_to_look(self):
         with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()), \

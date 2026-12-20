@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from lookout import machine
 from lookout.agents import JobError
 from lookout.dashboard import panels, registry
 from lookout.dashboard.registry import Sources
@@ -25,22 +26,22 @@ STATIC = PAGE_DIR / "static"
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 
 
-def hosts(port):
-    return {f"localhost:{port}", f"127.0.0.1:{port}"}
+def hosts(port, allowed=()):
+    return {f"localhost:{port}", f"127.0.0.1:{port}"} | set(allowed)
 
 
-def request_ok(headers, port=PORT):
+def request_ok(headers, port=PORT, allowed=()):
     """Job changes start and stop launchd or systemd agents and rewrite config files, so they only come from this
     page: the custom header can't be sent cross-site without a CORS preflight, which this server never answers."""
     origin = headers.get("Origin")
-    return (host_ok(headers, port) and headers.get("X-Jobs") == "1"
-            and (origin is None or origin in {f"http://{h}" for h in hosts(port)}))
+    origins = {f"http://{h}" for h in hosts(port, allowed)} | {f"https://{h}" for h in allowed}
+    return host_ok(headers, port, allowed) and headers.get("X-Jobs") == "1" and (origin is None or origin in origins)
 
 
-def host_ok(headers, port=PORT):
-    """The jobs page shows log tails and deal contacts, so it answers only to this Mac's own names: a page on another
-    site that rebinds its domain to 127.0.0.1 still sends its own Host."""
-    return headers.get("Host") in hosts(port)
+def host_ok(headers, port=PORT, allowed=()):
+    """The jobs page shows log tails and deal contacts, so it answers only to this machine's own names and the
+    configured allowed_hosts: a page on another site that rebinds its domain to 127.0.0.1 still sends its own Host."""
+    return headers.get("Host") in hosts(port, allowed)
 
 
 def static_file(rel):
@@ -51,8 +52,9 @@ def static_file(rel):
     return path.read_bytes(), STATIC_TYPES[path.suffix]
 
 
-def make_handler(sources, port=PORT, runner=None):
-    """The request handler for these sources, answering to localhost on `port`. `runner` replaces the commands that drive launchd or systemd."""
+def make_handler(sources, port=PORT, runner=None, allowed=()):
+    """The request handler for these sources, answering to localhost on `port` and the `allowed` host names.
+    `runner` replaces the commands that drive launchd or systemd."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -73,7 +75,7 @@ def make_handler(sources, port=PORT, runner=None):
             self.wfile.write(body)
 
         def do_GET(self):
-            if not host_ok(self.headers, port):
+            if not host_ok(self.headers, port, allowed):
                 self.send("refused", "text/plain", 403)
                 return
             path = urlparse(self.path).path
@@ -96,7 +98,7 @@ def make_handler(sources, port=PORT, runner=None):
                 self.send(f"error: {e}", "text/plain", 500)
 
         def do_POST(self):
-            if not request_ok(self.headers, port):
+            if not request_ok(self.headers, port, allowed):
                 self.send(json.dumps({"ok": False, "error": "refused"}), "application/json", 403)
                 return
             path = urlparse(self.path).path
@@ -143,9 +145,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.scan and not args.repo:
         parser.error("give at least one --scan DIR or --repo DIR")
+    try:
+        allowed = machine.allowed_hosts()
+    except machine.ConfigError as err:  # the page still starts, since a keep_alive job would crash-loop; it shows the error
+        print(f"warning: {err}; only localhost names are accepted", file=sys.stderr)
+        allowed = ()
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), BaseHTTPRequestHandler)
     # The host guard needs the bound port, which differs from args.port when that is 0.
-    httpd.RequestHandlerClass = make_handler(Sources(args.scan, args.repo), httpd.server_port)
+    httpd.RequestHandlerClass = make_handler(Sources(args.scan, args.repo), httpd.server_port, allowed=allowed)
     print(f"Jobs page at http://localhost:{httpd.server_port}/jobs (Ctrl-C to stop)", flush=True)
     try:
         httpd.serve_forever()

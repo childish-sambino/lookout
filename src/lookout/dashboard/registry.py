@@ -13,7 +13,7 @@ import math
 import time
 from collections import namedtuple
 
-from lookout import agents, jsonfile, manifest
+from lookout import agents, jsonfile, machine, manifest
 from lookout.agents import JobError
 
 # Where the page finds manifests: the folders whose children are scanned, and the repos named outright.
@@ -101,6 +101,30 @@ def broken_status(error):
             "config_missing": False, "config_error": None, "sections": []}
 
 
+def config_status(error):
+    """The row shown first when this machine's config.toml can't be read, since jobs can't be filtered by host."""
+    row = broken_status(manifest.ManifestError(machine.config_path(), ""))
+    row.update(id=f"lookout/{machine.FILE}", repo="lookout", group="lookout", title=machine.display(machine.config_path()),
+               about="This machine's lookout config can't be read, so jobs aren't filtered by host.",
+               install=f"fix {machine.display(machine.config_path())}", log=machine.FILE,
+               log_tail=str(error).splitlines())
+    return row
+
+
+def _here():
+    """(this machine's name, the ConfigError that stopped it from being read, or None)."""
+    try:
+        return machine.name(), None
+    except machine.ConfigError as err:
+        return machine.default_name(), err
+
+
+def visible(job, here):
+    """A job shows when it runs on this machine, or when it's still installed here after moving elsewhere, so it can
+    be switched off. Switching it on is refused."""
+    return machine.runs_on(job.hosts, here) or any(agents.installed(a) for a in job.agents)
+
+
 def manifests(sources):
     """Each Manifest under the sources, or the ManifestError that stopped one."""
     return manifest.discover(sources.scan, sources.repos)
@@ -108,31 +132,35 @@ def manifests(sources):
 
 def all_status(sources, runner=None):
     """Every job on the page: each loadable manifest's jobs that aren't hidden, and one error row for each that
-    isn't loadable."""
-    rows = []
+    isn't loadable, minus the jobs that run only on other machines. A config.toml that can't be read adds a row first."""
+    here, config_error = _here()
+    rows = [config_status(config_error)] if config_error else []
     for found in manifests(sources):
         if isinstance(found, manifest.ManifestError):
             rows.append(broken_status(found))
         else:
-            rows += [status(job, runner) for job in found.jobs.values() if not job.hidden]
+            rows += [status(job, runner) for job in found.jobs.values() if not job.hidden and visible(job, here)]
     return rows
 
 
 def find(sources, qualified_id):
     """The Job addressed as `<repo folder>/<job id>`. Raises JobError when there isn't one. A hidden job can't be
-    addressed, so the page's API can't switch off the page itself."""
+    addressed, so the page's API can't switch off the page itself. A job that runs only on other machines can't be
+    either, unless it's still installed here."""
+    here, _ = _here()
     for found in manifests(sources):
         if not isinstance(found, manifest.ManifestError):
             for job in found.jobs.values():
-                if job_id(job) == qualified_id and not job.hidden:
+                if job_id(job) == qualified_id and not job.hidden and visible(job, here):
                     return job
     raise JobError(f"no job named {qualified_id!r}")
 
 
 def all_panels(sources):
-    """Every panel of every manifest that loads, in the order they're found."""
+    """Every panel of every manifest that loads that runs on this machine, in the order they're found."""
+    here, _ = _here()
     return [p for found in manifests(sources) if not isinstance(found, manifest.ManifestError)
-            for p in found.panels.values()]
+            for p in found.panels.values() if machine.runs_on(p.hosts, here)]
 
 
 def find_panel(sources, qualified_id):

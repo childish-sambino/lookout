@@ -42,6 +42,9 @@ label_prefix = "io.github.example.myrepo"  # required; an agent's label is <labe
 python = ".venv/bin/python"                # optional; this default is what {python} expands to
 group = "Houses"                           # optional; the Jobs page heading for this repo's jobs and panels
                                            # (default: the repo folder's name)
+setup = ["test -x .venv/bin/python || uv venv --managed-python --python 3.9 .venv",
+         "uv pip install --python .venv/bin/python -e ../lookout"]  # optional; shell lines `lookout deploy` runs on
+                                           # the target from the repo folder to build its venv (this is the default)
 
 [jobs.<id>]                        # id: [a-z0-9][a-z0-9-]*
 title = "Deal watch"               # required
@@ -55,6 +58,9 @@ activity = "Polled"                # optional; label for the last-activity colum
 hidden = false                     # optional; true keeps the job off the page
 links = [{ label = "Open", url = "http://..." }]               # optional
 after_off = [["/abs/cmd", "arg"]]  # optional; commands run after the agents stop
+hosts = ["mac", "server"]          # optional; the machines the job runs on (default: all); see Hosts
+secrets = ["gmail-app-password", "duolingo-token-*"]  # optional; secrets `lookout deploy` copies (a trailing * is a prefix)
+files = ["data/state.json"]        # optional; gitignored files or folders `lookout deploy` seeds (repo-relative, no "..")
 
 [[jobs.<id>.agents]]               # one or more, listed in start order (stopped in reverse)
 name = "poll"                      # required: [a-z0-9][a-z0-9-]*
@@ -85,6 +91,7 @@ about = "..."                      # optional, shown above the log
 command = ["bin/rooms"]            # required; command[0] must be a path. lookout appends a verb (see Panels)
 log = "tmp/rooms.log"              # required; on and off runs append their output here
 links = [{ label = "Open", url = "http://..." }]   # optional; always shown on the panel's row
+hosts = ["mac"]                    # optional; the machines whose Jobs page shows the panel (default: all)
 ```
 
 Placeholders work in every string: `{repo}` (the resolved repo path), `{python}`, and `{home}`. Write `{{` and `}}`
@@ -93,8 +100,10 @@ for a literal brace; any other name is an error. A relative `command[0]`, `log`,
 WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, each `after_off` command, and a panel's
 `command`) must be a path, not a bare command name, so launchd and systemd never depend on their PATH to find it.
 
-Unknown keys are errors, which catches typos. So are duplicate labels, a `config` or `logs` path that is absolute or
-contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field kind.
+Unknown keys are errors, which catches typos. So are duplicate labels, a `config`, `logs`, or `files` path that is
+absolute or contains `..`, an agent with both or neither of `interval` and `keep_alive`, an unknown field kind, a
+`hosts` entry that isn't a lowercase machine name, and a `secrets` entry that isn't a secret name (optionally ending in
+`*`). `[repo] setup` lines are shell commands for another machine, so placeholders in them stay as written.
 
 `group`, `about`, `links`, `hidden`, `logs`, `activity`, `sections`, and `panels` are for [the Jobs page](#the-jobs-page).
 
@@ -206,7 +215,7 @@ Piping moves a value from one machine to another without printing it (the repo's
 server first; see the runbook below):
 
 ```sh
-security find-generic-password -a "$USER" -s pushover-user -w | ssh <host> 'cd workspace/<repo> && .venv/bin/lookout secret set pushover-user'
+security find-generic-password -a "$USER" -s pushover-user -w | ssh -i ~/.config/lookout/deploy_ed25519 <user>@<address> 'cd workspace/<repo> && .venv/bin/lookout secret set pushover-user'
 ```
 
 `lookout install` refuses a job whose push app is missing a secret and prints the command that stores it. The
@@ -238,7 +247,7 @@ What each part of a jobs.toml agent becomes:
 list` and the Jobs page read `systemctl --user show`. A unit that fails to start never runs Python, so a job's own
 crash push can't report it.
 
-By hand, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
+`lookout deploy` ([below](#deploying-to-another-machine)) does the following for you. By hand, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
 
 ```sh
 # 1. On the server, once: lingering on (as root: loginctl enable-linger <user>), uv and rsync installed.
@@ -257,6 +266,98 @@ security find-generic-password -a "$USER" -s <name> -w \
 .venv/bin/lookout install <job>
 ```
 
+## Hosts
+
+A machine has a name, and a job or panel with a `hosts` list runs only on the machines it names. A job without one
+runs everywhere, as before. A machine's name is the `name` in `~/.config/lookout/config.toml`; with none, a Mac is
+named `mac` and a Linux machine is unnamed (jobs with a `hosts` list don't install there until it has a name). The same
+file lists the machines `lookout deploy` reaches and the extra names the Jobs page answers to:
+
+```toml
+name = "mac"                                   # this machine, for jobs.toml `hosts` (default: "mac" on macOS)
+known_hosts = ["mac"]                          # other machines' names a `hosts` list may use; a deploy adds the
+                                               # deploying machine's name here on the target
+
+[serve]
+allowed_hosts = ["server.example.ts.net"]      # extra names the Jobs page answers to, e.g. through tailscale serve
+
+[hosts.server]                                 # a machine `lookout deploy server` reaches
+address = "203.0.113.10"                       # or its Tailscale name
+user = "jobs"
+key = "~/.config/lookout/deploy_ed25519"       # the default
+port = 22                                      # the default
+workspace = "~/workspace"                      # where the repos sit side by side (the default)
+```
+
+What `hosts` changes:
+
+- `lookout install JOB` and `lookout on JOB` refuse a job that runs elsewhere (`lookout off` and `uninstall` always
+  work, so a job moved to another machine can still be stopped here). `lookout install --all` installs every job that
+  runs here, hidden ones included, prints `skipped <id>` for the rest, and goes on after a failure.
+- `lookout list` marks a job `(runs on server)`. `lookout check` warns about a host that isn't this machine, a
+  `[hosts.<name>]`, or in `known_hosts`, and about a job that runs elsewhere but is still installed here.
+- The Jobs page leaves out a job or panel that doesn't run here. A job that moved away but is still installed here
+  stays listed so it can be switched off.
+
+## Deploying to another machine
+
+`lookout deploy HOST` copies a repo (and lookout itself) to a Linux machine over SSH and installs the repo's jobs that
+run there (the jobs with no `hosts` list, and those naming HOST; `--job ID`, repeatable, limits it to some). The
+remote layout mirrors the Mac's sibling-repo layout: `~/workspace/lookout`, `~/workspace/<repo>`. A deploy is meant to
+be repeated. It never turns an installed job on or off and never replaces a job's own state files. A job that is on
+gets reinstalled to pick up the new code, which stops a run in progress, just as `lookout install` does. It does these
+in order, and everything that can refuse does so before the first remote call:
+
+1. Load and check the repo's `jobs.toml`; a linked git worktree and any check error refuse, and so does a `--job`
+   that isn't in the repo or doesn't run on HOST.
+2. Refuse a job that is on here (any one of its agents loaded and not disabled) and would also run on HOST: one with
+   no `hosts` list (give it `hosts = ["mac"]` to keep it here, or `lookout off` it to move it) or one whose `hosts`
+   leaves this machine out. A job whose `hosts` names both machines is meant to run on both. `--off` skips this check.
+3. Collect the secrets of the jobs being deployed: `pushover-user` and the job's push token (required when it has a
+   `push_app`), the shared jobs push token (optional), every exact `secrets` entry (required), and each `prefix*`
+   entry's matches. A missing required name refuses with the command that stores it.
+4. Probe the target (`ssh HOST sh -s`): it must be Linux with uv, rsync, and lingering on for the user. The probe also
+   reports whether the repo is already there and which seeds exist.
+5. rsync lookout, then the repo, sending `git ls-files --cached --others --exclude-standard` minus a root-level
+   `data/`, `.venv/`, and `tmp/` and minus every job's seeds (the `config` and `files` paths, whichever job owns
+   them). Files deleted here are removed there on the next deploy (from the list sent last time); nothing the target
+   made itself and no seed is touched.
+6. Seed the deployed jobs' `config` and `files`, each only when the target doesn't have it yet (a folder that exists
+   there is skipped whole), so a redeploy never replaces the live state the server has kept.
+7. Run the repo's `[repo] setup` on the target (default: build a Python 3.9 venv with uv and install `../lookout`
+   into it).
+8. Run `lookout _receive` there with one JSON payload on stdin: the target is named `HOST` in its config (and
+   records this machine's name in `known_hosts`), the secrets are stored (mode 0600, existing ones kept), and each
+   job is installed. A job that was already installed there is reinstalled in the state it was in, so an on job
+   restarts with the new code and an off job stays off; only a job installed for the first time starts, unless
+   `--off`. Switch an existing one with `lookout on` or `lookout off` on the target.
+
+Secret values are read only after every refusal has passed, travel only on that one stdin, and are never on a command
+line or in any output. Personal data never travels with the code: `data/`, `.venv/`, `tmp/`, and anything gitignored
+stay where they are, except the config and `files` a job names.
+
+| Flag | Does |
+| --- | --- |
+| `--job ID` | deploys only that job and its seeds and secrets (repeatable) |
+| `--off` | installs the jobs added now off, and skips the on-here check; jobs already installed there keep their state |
+| `--overwrite-files` | replaces the target's copy of the deployed jobs' `config` and `files`; needs `--job` once the repo is on the target, so it replaces only the named jobs' files (a file another job also lists included) |
+| `--update-secrets` | replaces secrets the target already has |
+| `--dry-run` | prints every command, with secret values hidden, and runs none |
+
+The target needs a user with `sudo loginctl enable-linger <user>` done once, [uv](https://docs.astral.sh/uv/) and
+`rsync` installed, and the public half of the deploy key in `~/.ssh/authorized_keys`. Deploy calls the `ssh` binary
+with `IdentitiesOnly=yes` and `ForwardAgent=no`, offering only the one key, so no agent reaches the server.
+
+Give each job that stays on the Mac `hosts = ["mac"]`, so deploying its repo leaves it behind. To move a job to the
+server:
+
+1. Add `hosts = ["server"]` to the job.
+2. `lookout off <job>` on the Mac (or `lookout uninstall <job>`), so it doesn't run in both places.
+3. `lookout deploy server --job <id> --off`, and add `--overwrite-files` if the job carries state in `files` so the
+   server starts from the Mac's newest copy. Other jobs of the repo aren't touched, and their state files aren't
+   replaced, except a file both jobs list (a shared config, say), which takes the Mac's copy.
+4. `ssh -i ~/.config/lookout/deploy_ed25519 <user>@<address> 'cd workspace/<repo> && .venv/bin/lookout on <job>'`.
+
 ## CLI
 
 Every command except `secret`, `serve`, and `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
@@ -265,20 +366,23 @@ directory that has a `jobs.toml`.
 | Command | Does |
 | --- | --- |
 | `lookout list` | each job as on, off, or not installed, with each label and its launchd or systemd state |
-| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing secret. Exits 1 on errors |
+| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, a `config.toml` that can't be read, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing secret (push or `secrets`), a missing `files` path, an unknown `hosts` name, a job that runs elsewhere but is installed here. Exits 1 on errors |
 | `lookout install JOB [--off]` | checks, then writes each agent's plist (macOS) or units (Linux) and starts the agents in listed order; `--off` leaves them disabled and stopped |
+| `lookout install --all [--off]` | the same for every job that runs on this machine (see [Hosts](#hosts)), skipping the others |
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists or units |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
-| `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names |
+| `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names (on macOS, the Keychain's) |
+| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 
 `install` checks everything before it touches launchd or systemd, so a mistake never stops a running agent. It refuses when:
 
-1. the repo is a linked git worktree (agents run from the main checkout);
-2. an agent's `{python}` is missing (the error names the command that builds the venv);
-3. `push_app` is set and `pushover-user` or `pushover-token-<app>` is missing;
-4. the `preflight` command exits non-zero (it runs from the repo, and its last line goes in the error).
+1. the job's `hosts` list leaves this machine out;
+2. the repo is a linked git worktree (agents run from the main checkout);
+3. an agent's `{python}` is missing (the error names the command that builds the venv);
+4. `push_app` is set and `pushover-user` or `pushover-token-<app>` is missing;
+5. the `preflight` command exits non-zero (it runs from the repo, and its last line goes in the error).
 
 ## The Jobs page
 
@@ -344,6 +448,14 @@ addressed as `<repo folder>/<panel id>`.
 
 The server answers only to `localhost` and `127.0.0.1` on its own port, and a change (power, settings, panel switches) needs
 the page's `X-Jobs: 1` header, so another site can't send one, even through a rebound hostname.
+
+**From another machine.** The page binds `127.0.0.1` only. For a server, tunnel to it: `ssh -i ~/.config/lookout/deploy_ed25519 -L 8765:127.0.0.1:8765
+<user>@<address>`, then open `http://localhost:8765/jobs` (the browser sends `Host: localhost:8765`, so no change is needed).
+Over Tailscale, `tailscale serve --bg http://127.0.0.1:8765` publishes the page at the machine's tailnet name, and
+`[serve] allowed_hosts = ["<name>.ts.net"]` in `~/.config/lookout/config.toml` makes the page accept that `Host` (and
+its `https://` origin for changes); read once at startup, so restart the page after editing it (a `config.toml` the page can't read doesn't stop it: it
+shows a config error row and accepts only the local names). Jobs and panels with a
+`hosts` list that leaves the machine out are not shown.
 
 ## Tests
 

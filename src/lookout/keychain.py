@@ -122,10 +122,26 @@ def store(service, value):
     secret.cache_clear()
 
 
+def parse_dump(text, account, prefix=""):
+    """The service names of the generic passwords for `account` in `security dump-keychain` output, sorted. Each item
+    starts at a `keychain:` line. A name `security` prints as hex has no quoted form here, so it's left out."""
+    found = set()
+    for block in re.split(r"^keychain: ", text, flags=re.M):
+        acct = re.search(r'^\s+"acct"<blob>="(.*)"$', block, re.M)
+        svce = re.search(r'^\s+"svce"<blob>="(.*)"$', block, re.M)
+        if (re.search(r'^class: "genp"$', block, re.M) and acct and svce and acct.group(1) == account
+                and svce.group(1).startswith(prefix)):
+            found.add(svce.group(1))
+    return sorted(found)
+
+
 def names(prefix=""):
     """The stored secret names that start with prefix, sorted."""
     if machine.is_mac():
-        raise SecretError("listing Keychain items isn't supported yet")
+        result = subprocess.run([SECURITY, "dump-keychain"], capture_output=True)  # attributes only, no -d
+        if result.returncode != 0 and not result.stdout:
+            raise SecretError("couldn't list the Keychain's items with `security dump-keychain`")
+        return parse_dump(result.stdout.decode(errors="replace"), getpass.getuser(), prefix)
     try:
         found = os.listdir(str(secrets_dir()))
     except OSError:

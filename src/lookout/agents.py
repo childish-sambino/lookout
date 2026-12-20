@@ -42,8 +42,25 @@ def _last_line(*texts):
     return "no output"
 
 
+def refuse_elsewhere(job):
+    """Raises JobError when the job's `hosts` list leaves this machine out."""
+    if job.hosts is None:
+        return
+    try:
+        here = machine.name()
+    except machine.ConfigError as err:
+        raise JobError(str(err)) from None
+    if machine.runs_on(job.hosts, here):
+        return
+    message = f"{job.id} runs on {', '.join(job.hosts)}, and this machine is {here or 'unnamed'}"
+    if here is None:
+        message += '; name it with name = "..." in ~/.config/lookout/config.toml'
+    raise JobError(message)
+
+
 def _check(job, preflight_run):
     """Everything install can refuse over, before the service manager is touched."""
+    refuse_elsewhere(job)
     if manifest.is_worktree(job.repo):
         raise JobError(f"{job.repo} is a linked git worktree. Agents run from the main checkout, so install "
                        "from there once the change is merged.")
@@ -133,7 +150,10 @@ def _after_off(job, runner):
 
 def set_on(job, on, runner=None, sleep=time.sleep):
     """Turn a job's agents on or off and return their statuses. Off survives a restart; on needs the job installed.
-    Agents start in listed order and stop in reverse."""
+    Agents start in listed order and stop in reverse. Off always works, so a job moved to another machine can still be
+    stopped here; on is refused for a job whose `hosts` leaves this machine out."""
+    if on:
+        refuse_elsewhere(job)
     b = backend()
     runner = runner or b.run
     b.switch(job, on, runner=runner, sleep=sleep)

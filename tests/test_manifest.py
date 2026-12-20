@@ -72,6 +72,26 @@ class LoadTest(RepoCase):
         (self.repo / "jobs.toml").write_text(text.replace('[panels.rooms]', '[panels.rooms]\ngroup = "Lights"'))
         self.assertEqual(manifest.load(self.repo).panels["rooms"].group, "Lights")
 
+    def test_hosts_secrets_files_and_setup_load_and_a_job_without_them_runs_everywhere(self):
+        text = FIXTURE.replace('[jobs.solo]\ntitle = "Solo"',
+                               '[jobs.solo]\ntitle = "Solo"\nhosts = ["mac", "server"]\n'
+                               'secrets = ["gmail-app-password", "duolingo-token-*"]\n'
+                               'files = ["data/state.json", "data/kids"]')
+        text = text.replace('[panels.rooms]\n', '[panels.rooms]\nhosts = ["mac"]\n')
+        text = text.replace('label_prefix = "test.lookout"',
+                            'label_prefix = "test.lookout"\nsetup = ["cd {x}", "uv pip install -e ../lookout"]')
+        (self.repo / "jobs.toml").write_text(text)
+        m = manifest.load(self.repo)
+        watch, solo = m.jobs["watch"], m.jobs["solo"]
+        self.assertEqual((watch.hosts, watch.secrets, watch.files), (None, (), ()))
+        self.assertEqual((solo.hosts, solo.secrets), (("mac", "server"), ("gmail-app-password", "duolingo-token-*")))
+        self.assertEqual(solo.files, (self.repo / "data/state.json", self.repo / "data/kids"))
+        self.assertEqual(m.panels["rooms"].hosts, ("mac",))
+        self.assertEqual(m.setup, ("cd {x}", "uv pip install -e ../lookout"))  # shell lines for the target, as written
+
+    def test_a_manifest_without_a_setup_has_none(self):
+        self.assertIsNone(manifest.load(self.repo).setup)
+
     def test_a_missing_job_or_manifest_is_a_manifest_error_naming_the_file(self):
         with self.assertRaisesRegex(manifest.ManifestError, "no job named 'nope'; the jobs are: watch, solo"):
             manifest.job(self.repo, "nope")
@@ -110,6 +130,16 @@ BROKEN = [
     ("a panel without a log", doc(tail=PANEL.replace('log = "p.log"\n', "")), "panels.p: missing required key 'log'"),
     ("a stray brace", doc(job='about = "oops }"'), "jobs.a.about: single '}'"),
     ("TOML that doesn't parse", doc(job="title = "), "isn't valid TOML"),
+    ("hosts that's a string", doc(job='hosts = "mac"'), "jobs.a.hosts: must be a non-empty list of strings"),
+    ("a capitalized host", doc(job='hosts = ["Mac"]'), "jobs.a.hosts: 'Mac' must be lowercase"),
+    ("a panel with an empty hosts list", doc(tail=PANEL + "hosts = []"),
+     "panels.p.hosts: must be a non-empty list of strings"),
+    ("a wildcard in the middle of a secret", doc(job='secrets = ["a*b"]'), "jobs.a.secrets: 'a*b'"),
+    ("a secret that climbs", doc(job='secrets = ["../x"]'), "jobs.a.secrets: '../x'"),
+    ("an absolute files path", doc(job='files = ["/etc/x"]'), "jobs.a.files"),
+    ("a files path that climbs", doc(job='files = ["../x"]'), "jobs.a.files"),
+    ("a setup that's a string", doc(repo='[repo]\nlabel_prefix = "t"\nsetup = "x"\n'),
+     "repo.setup: must be a non-empty list of strings"),
 ]
 
 

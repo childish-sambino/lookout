@@ -110,6 +110,55 @@ class FileBackendTest(SecretsCase):
                 keychain.store("api-key", "v")
 
 
+DUMP = """\
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    0x00000007 <blob>="duolingo-token-a"
+    "acct"<blob>="example"
+    "svce"<blob>="duolingo-token-a"
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    "acct"<blob>="example"
+    "svce"<blob>="pushover-user"
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    "acct"<blob>="someone-else"
+    "svce"<blob>="duolingo-token-b"
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+version: 512
+class: "inet"
+attributes:
+    "acct"<blob>="example"
+    "svce"<blob>="duolingo-token-c"
+keychain: "/Users/example/Library/Keychains/login.keychain-db"
+version: 512
+class: "genp"
+attributes:
+    "acct"<blob>="example"
+    "svce"<blob>=0x6475 "du\\000"
+"""
+
+
+class DumpTest(unittest.TestCase):
+    def test_only_the_users_generic_passwords_with_a_readable_name_come_back(self):
+        self.assertEqual(keychain.parse_dump(DUMP, "example"), ["duolingo-token-a", "pushover-user"])
+        self.assertEqual(keychain.parse_dump(DUMP, "example", "duolingo-"), ["duolingo-token-a"])
+
+    def test_names_on_the_mac_runs_dump_keychain_without_asking_for_values(self):
+        pin(self, "darwin", Path("/nonexistent"))
+        done = mock.Mock(returncode=0, stdout=DUMP.encode())
+        with mock.patch.object(keychain.subprocess, "run", return_value=done) as run, \
+                mock.patch.object(keychain.getpass, "getuser", return_value="example"):
+            self.assertEqual(keychain.names("pushover-"), ["pushover-user"])
+        self.assertEqual(run.call_args[0][0], [keychain.SECURITY, "dump-keychain"])
+
+
 class SecretCommandTest(SecretsCase):
     def run_cli(self, *argv, stdin="", tty=False):
         out, err = io.StringIO(), io.StringIO()
