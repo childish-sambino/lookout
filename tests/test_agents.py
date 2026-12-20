@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lookout import agents, keychain, manifest
+from lookout import agents, keychain, launchd, manifest
 from support import RepoCase, completed
 
 PRINT_LOADED = """gui/501/test.lookout.poll = {
@@ -102,7 +102,7 @@ def no_sleep(seconds):
 class AgentCase(RepoCase):
     def setUp(self):
         super().setUp()
-        for patcher in (mock.patch.object(agents, "AGENTS", self.launch_agents),
+        for patcher in (mock.patch.object(launchd, "AGENTS", self.launch_agents),
                         mock.patch.object(keychain, "exists", return_value=True)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -129,11 +129,11 @@ class LaunchdTest(AgentCase):
         self.install_plists()
 
     def test_launchctl_print_reads_the_service_not_its_nested_triggers(self):
-        self.assertEqual(agents.parse_print(PRINT_LOADED), {"state": "not running", "runs": 12, "last_exit": "5"})
+        self.assertEqual(launchd.parse_print(PRINT_LOADED), {"state": "not running", "runs": 12, "last_exit": "5"})
 
     def test_disabled_labels_are_read_from_print_disabled(self):
         runner = lambda *a: subprocess.CompletedProcess(a, 0, PRINT_DISABLED, "")  # noqa: E731
-        self.assertEqual(agents.disabled_labels(runner), WATCH)
+        self.assertEqual(launchd.disabled_labels(runner), WATCH)
 
     def test_turning_off_disables_so_it_stays_off_after_a_restart_and_stops_the_last_agent_first(self):
         fake = FakeLaunchctl(loaded=WATCH)
@@ -256,6 +256,10 @@ class RefusalTest(AgentCase):
                              r"-s pushover-token-demo -w")
         self.preflight.assert_not_called()
 
+    def test_a_push_secret_anyone_else_can_read_refuses_with_the_fix(self):
+        keychain.exists.side_effect = keychain.SecretError("x must be private to you; fix it with: chmod 600 x")
+        self.refused(pattern="watch pushes with the demo app, but x must be private to you; fix it with: chmod 600 x")
+
     def test_a_missing_venv_python_names_the_command_that_builds_it(self):
         (self.repo / ".venv/bin/python").unlink()
         self.refused(pattern="python is missing.*uv venv --managed-python --python 3.9")
@@ -273,7 +277,7 @@ class RefusalTest(AgentCase):
 
 class RenderTest(AgentCase):
     def test_a_keep_alive_agent_has_absolute_paths_its_env_over_the_default_path_and_its_throttle(self):
-        info = plistlib.loads(agents.render(self.watch.agent("helper")))
+        info = plistlib.loads(launchd.render(self.watch.agent("helper")))
         self.assertEqual(info["Label"], "test.lookout.helper")
         self.assertEqual(info["ProgramArguments"], [str(self.repo / "tmp/helper/bin/serve"), "--port", "8101"])
         self.assertEqual(info["WorkingDirectory"], str(self.repo))
@@ -288,7 +292,7 @@ class RenderTest(AgentCase):
         self.assertIn("&", log)
 
     def test_an_interval_agent_gets_the_default_path_and_no_keep_alive_or_throttle(self):
-        info = plistlib.loads(agents.render(self.watch.agent("poll")))
+        info = plistlib.loads(launchd.render(self.watch.agent("poll")))
         self.assertEqual(info["ProgramArguments"][0], str(self.repo / ".venv/bin/python"))
         self.assertEqual(info["StartInterval"], 120)
         self.assertNotIn("KeepAlive", info)

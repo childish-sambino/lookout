@@ -9,14 +9,16 @@ From Python:
 
 The app name is required, so a new caller can't push with another app's token by accident.
 
-Each app has its own Pushover application token, and the user key is shared. Both live in the login keychain
-under the macOS user's account name and are never printed:
+Each app has its own Pushover application token, and the user key is shared. Both are secrets (see keychain.py):
+in the login keychain under the macOS user's account name on macOS, or in ~/.config/lookout/secrets on Linux, and
+never printed. On macOS:
     security add-generic-password -U -a "$USER" -s pushover-user -w            (the Pushover user key)
     security add-generic-password -U -a "$USER" -s pushover-token-<app> -w     (that app's API token)
-With -w last, `security` prompts for the value, so it never lands in shell history.
+With -w last, `security` prompts for the value, so it never lands in shell history. On Linux, the same names go
+in with `keychain.store_hint(name)`: .venv/bin/lookout secret set <name>.
 
-Exits 1 with a short message when Pushover rejects the request or a Keychain entry is missing. --dry-run prints
-what would be sent and touches neither the Keychain nor the network. Standard library only.
+Exits 1 with a short message when Pushover rejects the request or a secret is missing. --dry-run prints
+what would be sent and touches neither the secrets nor the network. Standard library only.
 """
 
 import argparse
@@ -68,7 +70,7 @@ def build_form(title, message, url=None, url_title=None, priority=0):
 
 def send(title, message, url=None, url_title=None, priority=0, *, app, dry_run=False,
          opener=urllib.request.urlopen):
-    """Push one notification. Raises PushError when a Keychain entry is missing or Pushover says no."""
+    """Push one notification. Raises PushError when a secret is missing or Pushover says no."""
     form = build_form(title, message, url, url_title, priority)
     if dry_run:
         print(f"dry run, would push for {app}: {json.dumps(form)}")

@@ -5,6 +5,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from lookout import keychain, machine, systemd
 
 REPO_NAME = "my repo & co"
 
@@ -86,8 +89,21 @@ links = [{ label = "Open", url = "http://localhost:9000/" }]
 """
 
 
+def pin(case, platform, config_dir):
+    """Make the test run as `platform` ("darwin" or "linux") with lookout's config folder at config_dir, so nothing
+    reads the real ~/.config/lookout. Returns config_dir."""
+    for patcher in (mock.patch.object(machine, "PLATFORM", platform),
+                    mock.patch.object(machine, "config_dir", return_value=config_dir)):
+        patcher.start()
+        case.addCleanup(patcher.stop)
+    keychain.secret.cache_clear()
+    case.addCleanup(keychain.secret.cache_clear)
+    return config_dir
+
+
 class RepoCase(unittest.TestCase):
-    """A temp repo with the fixture manifest, a stand-in venv python, and its own LaunchAgents folder."""
+    """A temp repo with the fixture manifest, a stand-in venv python, and its own LaunchAgents and systemd user unit
+    folders. It runs as macOS; a test that wants Linux calls pin again."""
 
     manifest_text = FIXTURE
 
@@ -103,6 +119,11 @@ class RepoCase(unittest.TestCase):
         (self.repo / "scripts").mkdir()
         (self.repo / "scripts/watch.py").write_text("")
         self.launch_agents = self.dir / "LaunchAgents"
+        self.units = self.dir / "systemd-user"
+        patcher = mock.patch.object(systemd, "UNITS", self.units)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config_dir = pin(self, "darwin", self.dir / "config")
 
 
 def completed(code=0, out="", err=""):

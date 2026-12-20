@@ -1,6 +1,6 @@
-"""What the Jobs page shows: every manifest's jobs with their launchd state, log tails, and settings, and the checks
-behind switching a job on or off and saving its settings. It also finds the panels of every manifest. Each row
-carries its `group`, the heading the page lists it under.
+"""What the Jobs page shows: every manifest's jobs with their launchd or systemd state, log tails, and settings, and
+the checks behind switching a job on or off and saving its settings. It also finds the panels of every manifest. Each
+row carries its `group`, the heading the page lists it under.
 
 A job is addressed on the page as `<repo folder>/<job id>`, so two repos can both have a job called `poll`. Settings
 are the fields a job's jobs.toml lists, each a dotted path into the job's JSON config. Saving checks every value

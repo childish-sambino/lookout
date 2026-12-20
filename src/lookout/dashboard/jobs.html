@@ -258,7 +258,7 @@ async function panelTick() {
   } catch { schedulePanels(false); }
 }
 
-// --- launchd jobs --------------------------------------------------------------------------
+// --- launchd and systemd jobs --------------------------------------------------------------------------
 
 function jobState(job) {
   if (!job.installed) return state("bad", "Not installed");
@@ -284,7 +284,10 @@ function agentLines(job) {
       bits.push(a.state === "running" ? `running (pid ${a.pid})` : "idle");
       if (every(a)) bits.push(every(a).toLowerCase());
       if (a.runs != null) bits.push(plural(a.runs, "run"));
-      if (a.last_exit) bits.push(a.last_exit === "(never exited)" ? "hasn't exited" : `last exit ${a.last_exit}`);
+      if (a.last_exit) {
+        const restarts = a.last_exit.startsWith("restarted");  // a keep_alive agent that systemd keeps restarting
+        bits.push(a.last_exit === "(never exited)" ? "hasn't exited" : restarts ? a.last_exit : `last exit ${a.last_exit}`);
+      }
     }
     dl.append(el("dt", { text: a.label }), el("dd", { text: bits.join(", ") }));
   }

@@ -30,8 +30,8 @@ def hosts(port):
 
 
 def request_ok(headers, port=PORT):
-    """Job changes start and stop launchd agents and rewrite config files, so they only come from this page: the
-    custom header can't be sent cross-site without a CORS preflight, which this server never answers."""
+    """Job changes start and stop launchd or systemd agents and rewrite config files, so they only come from this
+    page: the custom header can't be sent cross-site without a CORS preflight, which this server never answers."""
     origin = headers.get("Origin")
     return (host_ok(headers, port) and headers.get("X-Jobs") == "1"
             and (origin is None or origin in {f"http://{h}" for h in hosts(port)}))
@@ -52,7 +52,7 @@ def static_file(rel):
 
 
 def make_handler(sources, port=PORT, runner=None):
-    """The request handler for these sources, answering to localhost on `port`. `runner` replaces launchctl."""
+    """The request handler for these sources, answering to localhost on `port`. `runner` replaces the commands that drive launchd or systemd."""
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

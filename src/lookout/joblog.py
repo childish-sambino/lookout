@@ -1,4 +1,4 @@
-"""Shared logging for scripts that run as launchd jobs.
+"""Shared logging for scripts that run as launchd or systemd jobs.
 
 Every script does `from lookout import joblog` and `log = joblog.get(__name__)`; importing this module configures
 the one handler. Standard library only, and Python 3.9 compatible.
@@ -14,7 +14,7 @@ Plain mode (the default): every log line goes to stderr. Info is the bare messag
 "warning: msg", errors "error: msg". stdout carries only print() output.
 
 Job mode (only while Job.run is going): every line starts with a local timestamp, info goes to stdout and
-warnings and errors to stderr. launchd writes both to one log file. Tracebacks follow their error line without
+warnings and errors to stderr. launchd and systemd write both to one log file. Tracebacks follow their error line without
 a stamp.
 
     job = joblog.Job("poll", log_path, title="Listing poll", push_app="my-app")
@@ -23,7 +23,7 @@ a stamp.
 Job.run writes a start line, moves a log over about 1 MB aside to <log>.1, calls body, and writes
 "<name> end: [details, ]N.N s, stop: <reason or none>, exit N". An exception is logged with its traceback,
 exits 1, and pushes "<title> crashed" at most once a day, through the job's own push callable, else through its
-push_app (the job's `push_app` in jobs.toml), else the shared "jobs" Pushover app (Keychain item
+push_app (the job's `push_app` in jobs.toml), else the shared "jobs" Pushover app (the secret
 pushover-token-jobs). A failed push, or a missing token, is a
 warning and is retried on the next crashing run. A push whose date can't be recorded isn't sent. The
 once-a-day memory is a small JSON file next to the log (<log>.json). quiet=True drops the start line and
@@ -42,7 +42,7 @@ from pathlib import Path
 from lookout import jsonfile
 
 ROTATE_LIMIT = 1_000_000
-JOBS_APP = "jobs"  # the Pushover app for jobs without their own (Keychain pushover-token-jobs)
+JOBS_APP = "jobs"  # the Pushover app for jobs without their own (secret pushover-token-jobs)
 
 _active = None  # the Job whose run() is going
 
@@ -96,7 +96,7 @@ def _flat(message):
 
 
 def jobs_push(title, message, app=JOBS_APP):
-    """Push through the shared jobs app, or through `app`. Raises push.PushError, including when a Keychain token
+    """Push through the shared jobs app, or through `app`. Raises push.PushError, including when a token
     is missing."""
     from lookout import push  # push imports joblog, so a top-level import would be circular
 
@@ -118,7 +118,7 @@ def failing(state, key, failed):
 def rotate(path, limit=ROTATE_LIMIT):
     """Move a log past limit bytes to <log>.1, replacing an older copy.
 
-    launchd keeps the moved file open, so the current run finishes in .1 and the next run starts a fresh log.
+    launchd and systemd keep the moved file open, so the current run finishes in .1 and the next run starts a fresh log.
     """
     path = Path(path)
     try:

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from lookout import agents, cli, manifest
+from lookout import agents, cli, launchd, manifest
 from lookout.dashboard import panels, registry, server
 from lookout.dashboard.registry import JobError, Sources
 from support import FIXTURE, REPO_NAME, RepoCase
@@ -78,7 +78,7 @@ class DashboardCase(RepoCase):
 
     def setUp(self):
         super().setUp()
-        patcher = mock.patch.object(agents, "AGENTS", self.launch_agents)
+        patcher = mock.patch.object(launchd, "AGENTS", self.launch_agents)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.sources = Sources((), (self.repo,))

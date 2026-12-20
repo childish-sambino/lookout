@@ -1,4 +1,5 @@
-"""Read and check a repo's jobs.toml: the launchd jobs it runs, the settings the Jobs page edits, and its panels.
+"""Read and check a repo's jobs.toml: the launchd or systemd jobs it runs, the settings the Jobs page edits, and its
+panels.
 
 The schema is in the README. `load(repo)` returns a Manifest of frozen dataclasses, with every placeholder expanded
 and every path resolved, or raises ManifestError. Parsing is tomllib on Python 3.11+ and the vendored tomli before

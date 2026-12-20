@@ -1,63 +1,28 @@
-"""Install, remove, and switch the launchd agents a jobs.toml declares.
+"""Install, remove, and switch the agents a jobs.toml declares: launchd agents on macOS, systemd user units on Linux.
 
-`install` renders each agent's plist from the manifest and checks everything it can before it touches launchd, so a
-broken config never stops a running agent. Then, for each agent in listed order, it stops any running copy, waits
-until it has exited (bootstrap fails until then), writes the plist, re-enables the label (a disabled label blocks a
-bootstrap), and starts it.
+`install` checks everything it can before it touches the service manager, so a broken config never stops a running
+agent. Then, for each agent in listed order, the platform's backend (`launchd` or `systemd`) stops any running copy,
+writes its file or files, and starts the agent. This module holds what the two share (the refusal checks, what
+turning a job off also runs, log tails, and the install hint); both backends export `run`, `install`, `uninstall`,
+`switch`, `statuses`, and `installed`.
 
 Standard library only, and Python 3.9 compatible.
 """
 
 import os
-import plistlib
-import re
 import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from lookout import keychain, manifest
+from lookout import keychain, machine, manifest
 
-AGENTS = Path.home() / "Library" / "LaunchAgents"
 LOG_LINES = 40
 
 
 class JobError(Exception):
     pass
-
-
-def run(*args):
-    return subprocess.run(args, capture_output=True, text=True)
-
-
-def domain():
-    return f"gui/{os.getuid()}"
-
-
-def plist_path(label):
-    return AGENTS / f"{label}.plist"
-
-
-def render(agent):
-    """The agent's plist as bytes."""
-    env = {"PATH": manifest.DEFAULT_PATH}
-    env.update(agent.env)
-    info = {
-        "Label": agent.label,
-        "ProgramArguments": list(agent.command),
-        "WorkingDirectory": str(agent.cwd),
-        "EnvironmentVariables": env,
-        "RunAtLoad": True,
-    }
-    if agent.keep_alive:
-        info["KeepAlive"] = True
-    else:
-        info["StartInterval"] = agent.interval
-    if agent.throttle:
-        info["ThrottleInterval"] = agent.throttle
-    info["StandardOutPath"] = info["StandardErrorPath"] = str(agent.log)
-    return plistlib.dumps(info)
 
 
 def install_hint(job):
@@ -69,18 +34,6 @@ def install_hint(job):
     return f"cd {where} && .venv/bin/lookout install {job.id}"
 
 
-def loaded(label, runner=None):
-    return (runner or run)("launchctl", "print", f"{domain()}/{label}").returncode == 0
-
-
-def wait_gone(label, runner=None, sleep=time.sleep):
-    """bootout returns before the job has exited, and a bootstrap fails until it has."""
-    for _ in range(60):
-        if not loaded(label, runner):
-            return
-        sleep(0.5)
-
-
 def _last_line(*texts):
     for text in texts:
         lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
@@ -90,7 +43,7 @@ def _last_line(*texts):
 
 
 def _check(job, preflight_run):
-    """Everything install can refuse over, before launchd is touched."""
+    """Everything install can refuse over, before the service manager is touched."""
     if manifest.is_worktree(job.repo):
         raise JobError(f"{job.repo} is a linked git worktree. Agents run from the main checkout, so install "
                        "from there once the change is merged.")
@@ -101,9 +54,12 @@ def _check(job, preflight_run):
                            "uv pip install --python .venv/bin/python -e <path to lookout>")
     if job.push_app:
         services = ["pushover-user", f"pushover-token-{job.push_app}"]
-        missing = [s for s in services if not keychain.exists(s)]
+        try:
+            missing = [s for s in services if not keychain.exists(s)]
+        except keychain.SecretError as err:
+            raise JobError(f"{job.id} pushes with the {job.push_app} app, but {err}") from None
         if missing:
-            raise JobError(f"{job.id} pushes with the {job.push_app} app, and the Keychain is missing "
+            raise JobError(f"{job.id} pushes with the {job.push_app} app, and {keychain.where()} is missing "
                            f"{', '.join(missing)}. Store each with:\n  " +
                            "\n  ".join(keychain.store_hint(s) for s in missing))
     if job.preflight:
@@ -115,85 +71,6 @@ def _check(job, preflight_run):
         sys.stderr.write(result.stderr or "")
         if result.returncode != 0:
             raise JobError(f"{job.id} preflight failed: {_last_line(result.stderr, result.stdout)}")
-
-
-def install(job, *, start=True, runner=None, sleep=time.sleep, preflight_run=subprocess.run):
-    """Write the job's plists and start each agent in listed order, replacing any running copy. With start=False
-    the agents stay disabled and unloaded. Returns the plist paths."""
-    runner = runner or run
-    _check(job, preflight_run)
-    plists = []
-    for agent in job.agents:
-        agent.log.parent.mkdir(parents=True, exist_ok=True)  # launchd won't start a job whose log folder is missing
-        runner("launchctl", "bootout", f"{domain()}/{agent.label}")
-        wait_gone(agent.label, runner, sleep)
-        plist = plist_path(agent.label)
-        plist.parent.mkdir(parents=True, exist_ok=True)
-        plist.write_bytes(render(agent))
-        runner("launchctl", "enable", f"{domain()}/{agent.label}")
-        if start:
-            result = runner("launchctl", "bootstrap", domain(), str(plist))
-            if result.returncode != 0:
-                raise JobError(f"couldn't start {agent.label}: {(result.stderr or result.stdout).strip()}")
-        else:
-            result = runner("launchctl", "disable", f"{domain()}/{agent.label}")
-            if result.returncode != 0:
-                raise JobError(f"couldn't keep {agent.label} off: {(result.stderr or result.stdout).strip()}")
-        plists.append(plist)
-    return plists
-
-
-def uninstall(job, *, runner=None, sleep=time.sleep):
-    """Stop each agent, last listed first, and remove its plist."""
-    runner = runner or run
-    for agent in reversed(job.agents):
-        runner("launchctl", "bootout", f"{domain()}/{agent.label}")
-        wait_gone(agent.label, runner, sleep)
-        plist_path(agent.label).unlink(missing_ok=True)
-
-
-PRINT_FIELDS = {"state": r"^\tstate = (.+)$", "pid": r"^\tpid = (\d+)$", "runs": r"^\truns = (\d+)$",
-                "last_exit": r"^\tlast exit code = (.+)$"}
-
-
-def parse_print(text):
-    """The top-level fields of `launchctl print` for one service (nested blocks are indented further)."""
-    out = {}
-    for key, pattern in PRINT_FIELDS.items():
-        m = re.search(pattern, text, re.M)
-        if m:
-            out[key] = int(m.group(1)) if key in ("pid", "runs") else m.group(1).strip()
-    return out
-
-
-def disabled_labels(runner=None):
-    text = (runner or run)("launchctl", "print-disabled", domain()).stdout
-    return {m.group(1) for m in re.finditer(r'"([^"]+)" => (?:disabled|true)', text)}
-
-
-def agent_status(label, disabled, runner=None):
-    runner = runner or run
-    plist = plist_path(label)
-    status = {"label": label, "installed": plist.exists(), "disabled": label in disabled, "loaded": False}
-    if plist.exists():
-        try:
-            info = plistlib.loads(plist.read_bytes())
-            status["interval_s"] = info.get("StartInterval")
-            status["keep_alive"] = bool(info.get("KeepAlive"))
-        except (OSError, plistlib.InvalidFileException):
-            pass
-    result = runner("launchctl", "print", f"{domain()}/{label}")
-    if result.returncode == 0:
-        status["loaded"] = True
-        status.update(parse_print(result.stdout))
-    return status
-
-
-def statuses(job, runner=None):
-    """launchd's view of each of the job's agents, in listed order."""
-    runner = runner or run
-    disabled = disabled_labels(runner)
-    return [agent_status(agent.label, disabled, runner) for agent in job.agents]
 
 
 def is_on(agent_statuses):
@@ -212,37 +89,54 @@ def tail(path, lines=LOG_LINES):
         return []
 
 
+def backend():
+    """The module that drives this platform's service manager."""
+    if machine.is_mac():
+        from lookout import launchd
+        return launchd
+    from lookout import systemd
+    return systemd
+
+
+def install(job, *, start=True, runner=None, sleep=time.sleep, preflight_run=subprocess.run):
+    """Write the job's unit files and start each agent in listed order, replacing any running copy. With
+    start=False the agents stay disabled and stopped. Returns the paths written."""
+    _check(job, preflight_run)
+    return backend().install(job, start=start, runner=runner, sleep=sleep)
+
+
+def uninstall(job, *, runner=None, sleep=time.sleep):
+    """Stop each agent, last listed first, and remove its files."""
+    backend().uninstall(job, runner=runner, sleep=sleep)
+
+
+def statuses(job, runner=None):
+    """The service manager's view of each of the job's agents, in listed order."""
+    return backend().statuses(job, runner)
+
+
+def installed(agent):
+    return backend().installed(agent)
+
+
+def _after_off(job, runner):
+    for command in job.after_off:  # the agents are already off, so a failure here only reports
+        try:
+            result = runner(*command)
+            problem = (result.stderr or result.stdout).strip() if result.returncode != 0 else None
+        except OSError as err:
+            problem = str(err)
+        if problem:
+            shown = " ".join(Path(arg).name for arg in command[1:])  # past the interpreter, short names
+            raise JobError(f"{job.title} is off, but {shown} failed: {problem}")
+
+
 def set_on(job, on, runner=None, sleep=time.sleep):
-    """Turn a job's agents on or off and return their statuses. Off survives a restart (launchctl disable); on
-    needs the plists installed. Agents start in listed order and stop in reverse."""
-    runner = runner or run
-    if on:
-        for agent in job.agents:  # enabled even when the job isn't installed, so its install command can load it
-            runner("launchctl", "enable", f"{domain()}/{agent.label}")
-        missing = [a.label for a in job.agents if not plist_path(a.label).exists()]
-        if missing:
-            raise JobError(f"{', '.join(missing)} isn't installed; run: {install_hint(job)}")
-        for agent in job.agents:
-            if loaded(agent.label, runner):
-                continue
-            result = runner("launchctl", "bootstrap", domain(), str(plist_path(agent.label)))
-            if result.returncode != 0:
-                raise JobError(f"couldn't start {agent.label}: {(result.stderr or result.stdout).strip()}")
-    else:
-        for agent in reversed(job.agents):
-            result = runner("launchctl", "disable", f"{domain()}/{agent.label}")
-            if result.returncode != 0:
-                raise JobError(f"couldn't disable {agent.label}, so it would come back at login: "
-                               f"{(result.stderr or result.stdout).strip()}")
-            runner("launchctl", "bootout", f"{domain()}/{agent.label}")
-            wait_gone(agent.label, runner, sleep)
-        for command in job.after_off:  # the agents are already off, so a failure here only reports
-            try:
-                result = runner(*command)
-                problem = (result.stderr or result.stdout).strip() if result.returncode != 0 else None
-            except OSError as err:
-                problem = str(err)
-            if problem:
-                shown = " ".join(Path(arg).name for arg in command[1:])  # past the interpreter, short names
-                raise JobError(f"{job.title} is off, but {shown} failed: {problem}")
-    return statuses(job, runner)
+    """Turn a job's agents on or off and return their statuses. Off survives a restart; on needs the job installed.
+    Agents start in listed order and stop in reverse."""
+    b = backend()
+    runner = runner or b.run
+    b.switch(job, on, runner=runner, sleep=sleep)
+    if not on:
+        _after_off(job, runner)
+    return b.statuses(job, runner)

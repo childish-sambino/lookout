@@ -3,12 +3,15 @@
 import contextlib
 import io
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 import urllib.error
 from unittest import mock
 from urllib.parse import parse_qs
 
 from lookout import keychain, push
+from support import pin
 
 
 class FakeResponse:
@@ -32,6 +35,9 @@ class PushTests(unittest.TestCase):
     SECRETS = {"pushover-user": "user-key", "pushover-token-demo": "demo-token"}
 
     def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        pin(self, "darwin", Path(tmp.name) / "config")
         patcher = mock.patch.object(keychain, "secret", side_effect=self.SECRETS.__getitem__)
         self.keychain = patcher.start()
         self.addCleanup(patcher.stop)

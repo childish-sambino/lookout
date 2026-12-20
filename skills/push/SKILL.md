@@ -41,6 +41,8 @@ With `-w` last, `security` prompts for the value, so it never lands in shell his
     security add-generic-password -U -a "$USER" -s pushover-user -w
     security add-generic-password -U -a "$USER" -s pushover-token-<app> -w
 
+On Linux the same names are files in `~/.config/lookout/secrets`; store each with `.venv/bin/lookout secret set <name>`, which prompts for the value, or reads it from stdin when piped.
+
 ## The shared jobs app
 
 1. At pushover.net, use "Create an Application/API Token" and name it Jobs.

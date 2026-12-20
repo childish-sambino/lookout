@@ -1,11 +1,12 @@
 # lookout
 
-launchd jobs from a `jobs.toml` manifest, Pushover pushes, and job logs for macOS scripts. A repo lists its
-background jobs in one file; lookout installs them, switches them on and off, and checks the file and everything it
-names.
+launchd and systemd jobs from a `jobs.toml` manifest, a local Jobs page, Pushover pushes, and job logs. A repo lists
+its background jobs in one file; lookout installs them (as launchd agents on macOS, as systemd user units on Linux),
+switches them on and off, and checks the file and everything it names.
 
 Standard library only at runtime (the one exception is a vendored copy of [tomli](src/lookout/_vendor/README.md) for
-reading TOML on Python 3.9 and 3.10). It runs on macOS's `/usr/bin/python3` (3.9).
+reading TOML on Python 3.9 and 3.10). It runs on macOS's `/usr/bin/python3` (3.9) and on Linux with Python 3.9 or
+newer.
 
 ## Install in another repo
 
@@ -60,7 +61,7 @@ name = "poll"                      # required: [a-z0-9][a-z0-9-]*
 command = ["{python}", "-I", "scripts/x.py", "poll"]  # required; command[0] must be a path
 interval = 120                     # exactly one of interval (seconds) ...
 # keep_alive = true                # ... or keep_alive
-throttle = 60                      # optional ThrottleInterval
+throttle = 60                      # optional; launchd ThrottleInterval, or systemd RestartSec for keep_alive
 log = "tmp/x/poll.log"             # required; stdout and stderr
 cwd = "."                          # optional; defaults to the repo
 env = { PATH = "..." }             # optional; PATH defaults to /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -90,7 +91,7 @@ Placeholders work in every string: `{repo}` (the resolved repo path), `{python}`
 for a literal brace; any other name is an error. A relative `command[0]`, `log`, `cwd`, `config`, `logs`, or a panel's
 `command[0]` and `log` resolves against the repo. Other command items are passed as written, since the agent's
 WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, each `after_off` command, and a panel's
-`command`) must be a path, not a bare command name, so launchd never depends on its PATH to find it.
+`command`) must be a path, not a bare command name, so launchd and systemd never depend on their PATH to find it.
 
 Unknown keys are errors, which catches typos. So are duplicate labels, a `config` or `logs` path that is absolute or
 contains `..`, an agent with both or neither of `interval` and `keep_alive`, and an unknown field kind.
@@ -134,8 +135,9 @@ default = true
 ```
 
 `.venv/bin/lookout check` validates it. `.venv/bin/lookout install poll` runs `scripts/poll.py preflight` first,
-checks the Keychain for the `listings` push app, then writes `io.github.example.listings.poll.plist` into
-`~/Library/LaunchAgents` and starts it.
+checks the secrets for the `listings` push app, then, on macOS, writes `io.github.example.listings.poll.plist` into
+`~/Library/LaunchAgents` and starts it. On Linux it writes `io.github.example.listings.poll.service` and `.timer` into
+`~/.config/systemd/user` instead (see [Running on Linux](#running-on-linux)).
 
 ## Using push and joblog
 
@@ -173,39 +175,105 @@ sys.exit(joblog.Job("poll", LOG, title=JOB.title, log_hint=JOB.rel(LOG), push_ap
 A `push` skill for Claude Code sessions is in [skills/push](skills/push/SKILL.md). It covers when to push, the CLI, and adding an
 app. A repo can link it into its own `.claude/skills/`.
 
-## Keychain items
+## Secrets
 
-Secrets live in the login Keychain under the macOS user's account and are never printed:
+Secrets are never printed, and each is stored by name:
 
-| Item | Holds |
+| Name | Holds |
 | --- | --- |
 | `pushover-user` | the Pushover user key, shared by every app |
 | `pushover-token-<app>` | that app's API token, one per `push_app` |
 | `pushover-token-jobs` | the shared `jobs` app, used for crash pushes by jobs with no `push_app` |
 
+On macOS they live in the login Keychain under the macOS user's account:
+
 ```sh
 security add-generic-password -U -a "$USER" -s pushover-token-my-app -w
 ```
 
-With `-w` last, `security` prompts for the value, so it stays out of shell history. `lookout install` refuses a job
-whose push app is missing an item and prints these commands.
+With `-w` last, `security` prompts for the value, so it stays out of shell history.
+
+On Linux each is one file in `~/.config/lookout/secrets`: the folder is mode 0700 and each file 0600, written
+atomically. Reading a file that isn't owned by you or that any group or other bit can reach is refused, the way ssh
+treats keys. A name is letters, digits, dots, underscores, and hyphens, starting with a letter or digit.
+
+```sh
+.venv/bin/lookout secret set pushover-token-my-app      # prompts, or reads stdin when it's piped
+.venv/bin/lookout secret list pushover-               # the stored names that start with a prefix
+```
+
+Piping moves a value from one machine to another without printing it (the repo's venv has to exist on the
+server first; see the runbook below):
+
+```sh
+security find-generic-password -a "$USER" -s pushover-user -w | ssh <host> 'cd workspace/<repo> && .venv/bin/lookout secret set pushover-user'
+```
+
+`lookout install` refuses a job whose push app is missing a secret and prints the command that stores it. The
+config folder is always `~/.config/lookout`, even when `XDG_CONFIG_HOME` is set, because launchd and systemd jobs
+don't see the shell's environment.
+
+## Running on Linux
+
+lookout installs a job's agents as systemd user units, so they run as an ordinary user, with no root and no
+`/etc`. It needs:
+
+- systemd 240 or newer (Debian 12 and Raspberry Pi OS bookworm ship 252);
+- lingering for the user (`sudo loginctl enable-linger <user>`); without it, jobs stop at logout and don't start after
+  a reboot, so `lookout install` refuses until it's on;
+- [uv](https://docs.astral.sh/uv/) to build each repo's venv, and rsync to copy the repos.
+
+What each part of a jobs.toml agent becomes:
+
+| jobs.toml | systemd |
+| --- | --- |
+| `command`, `cwd` | `ExecStart=` (every argument quoted) and `WorkingDirectory=` |
+| `interval = N` | a `.service` plus a `.timer` with `OnActiveSec=1s` (runs at install and after a reboot, like launchd's RunAtLoad), `OnUnitActiveSec=Ns`, and `AccuracySec=1s`; a timer never starts a second copy of a running service |
+| `keep_alive = true` | a `.service` with `Restart=always`, `StartLimitIntervalSec=0` (systemd would otherwise give up after 5 starts in 10 seconds, which launchd never does), and `WantedBy=default.target` |
+| `throttle` | `RestartSec=` for a keep_alive agent (10 seconds when unset); ignored for an interval agent, since the timer spaces the runs |
+| `env` | `Environment=` lines, with `PATH` defaulting to the same value as on macOS |
+| `log` | `StandardOutput=append:` and `StandardError=append:` |
+
+`lookout on` and `off` enable and disable the timer (or the service), so a job stays off across reboots, and `lookout
+list` and the Jobs page read `systemctl --user show`. A unit that fails to start never runs Python, so a job's own
+crash push can't report it.
+
+By hand, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
+
+```sh
+# 1. On the server, once: lingering on (as root: loginctl enable-linger <user>), uv and rsync installed.
+mkdir -p ~/workspace
+# 2. From the Mac, for lookout and for each repo, copy the code and the config:
+cd ~/path/to/repo
+git ls-files -z --cached --others --exclude-standard \
+  | rsync -a --from0 --files-from=- -e "ssh -i ~/.config/lookout/deploy_ed25519" ./ <user>@<host>:workspace/<repo>/
+rsync -a -e "ssh -i ~/.config/lookout/deploy_ed25519" data/<config>.json <user>@<host>:workspace/<repo>/data/
+# 3. On the server, build the repo's venv (this is what puts `lookout` in .venv/bin):
+cd ~/workspace/<repo> && uv venv --managed-python --python 3.9 .venv && uv pip install --python .venv/bin/python -e ../lookout
+# 4. From the Mac, for each secret:
+security find-generic-password -a "$USER" -s <name> -w \
+  | ssh -i ~/.config/lookout/deploy_ed25519 <user>@<host> 'cd workspace/<repo> && .venv/bin/lookout secret set <name>'
+# 5. On the server:
+.venv/bin/lookout install <job>
+```
 
 ## CLI
 
-Every command except `serve` and `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
+Every command except `secret`, `serve`, and `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
 directory that has a `jobs.toml`.
 
 | Command | Does |
 | --- | --- |
-| `lookout list` | each job as on, off, or not installed, with each label and launchd's state |
-| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing Keychain item. Exits 1 on errors |
-| `lookout install JOB [--off]` | checks, then writes each agent's plist and starts the agents in listed order; `--off` leaves them disabled and unloaded |
-| `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists |
+| `lookout list` | each job as on, off, or not installed, with each label and its launchd or systemd state |
+| `lookout check` | validates `jobs.toml`. Errors: a manifest problem, or a relative `*.py` argument that's missing. Warnings: a missing executable, a config that's missing or isn't JSON, a missing secret. Exits 1 on errors |
+| `lookout install JOB [--off]` | checks, then writes each agent's plist (macOS) or units (Linux) and starts the agents in listed order; `--off` leaves them disabled and stopped |
+| `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists or units |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
+| `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 
-`install` checks everything before it touches launchd, so a mistake never stops a running agent. It refuses when:
+`install` checks everything before it touches launchd or systemd, so a mistake never stops a running agent. It refuses when:
 
 1. the repo is a linked git worktree (agents run from the main checkout);
 2. an agent's `{python}` is missing (the error names the command that builds the venv);
@@ -217,7 +285,7 @@ directory that has a `jobs.toml`.
 A row's State and Schedule follow the job's last listed agent, so list helpers (a model server, a proxy) first: agents start in listed order and stop in reverse.
 
 `lookout serve` serves a page at `http://localhost:8765/jobs` with every job from every `jobs.toml` it finds: an
-on/off switch, launchd's state for each agent, the tail of its logs, and its settings.
+on/off switch, the service manager's state for each agent, the tail of its logs, and its settings.
 
 ```sh
 .venv/bin/lookout serve --scan ~/Workspace --repo ~/elsewhere/repo --port 8765
@@ -283,4 +351,5 @@ the page's `X-Jobs: 1` header, so another site can't send one, even through a re
 .venv/bin/python -I -m unittest discover -s tests -v
 ```
 
-Offline: launchctl, the Keychain, and the network are faked.
+Offline: launchctl, systemctl, the Keychain, and the network are faked. CI runs them on Ubuntu and macOS, on Python
+3.9 and 3.12 (`.github/workflows/tests.yml`).
