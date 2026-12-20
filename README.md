@@ -439,11 +439,21 @@ log = "tmp/heartbeat.log"
 
 Each ping is a POST whose text body shows on the check's dashboard: the host name, uptime, load average, free disk on
 `/` and on the home folder's filesystem, memory and swap use, and the names of any failed lookout systemd units (left
-out on macOS). The ping always goes to the success URL, so a job that exits non-zero on purpose never pages (its own
-push covers that). The one exception is a root disk with under 5% free, which pings `<url>/fail`, since a full disk
-stops everything without a word. A ping is tried up to 5 times, retrying connection errors, timeouts, 5xx answers, and
-429 (honoring `Retry-After`), and the command exits 1 when the last attempt fails. `--dry-run` prints the report without
-reading the secret or touching the network.
+out on macOS). The ping goes to the success URL unless the report finds a problem. Then it pings `<url>/fail`, which
+makes Healthchecks alert, and the report starts with a `problems:` line. The problems are a root disk with under 10%
+free, memory with under 10% available, swap more than 50% used, and a lookout unit that has stayed failed for 60
+minutes across consecutive heartbeats. A job that fails once and recovers on its next run doesn't alert when it
+runs more often than every 60 minutes; a job on a longer interval stays failed until its next run, so one failure
+pages. A job that exits non-zero on purpose already pushes on its own. The first sighting of a failed unit is kept in
+`$XDG_STATE_HOME/lookout/heartbeat.json` (`~/.local/state/lookout/heartbeat.json` by default). A unit that fails on
+every run is active, not failed, while it runs, so a recorded unit keeps its time while systemd reports it active or
+activating and drops out only when it is inactive (its last run succeeded). Each run first waits a random 0 to 90
+seconds so it doesn't sample in lock-step with a job on the same interval. Healthchecks sends a recovery notice when
+the next success ping lands.
+
+A ping is tried up to 5 times, retrying connection errors, timeouts, 5xx answers, and 429 (honoring `Retry-After`),
+and the command exits 1 when the last attempt fails. `--dry-run` prints the report without reading the secret, waiting,
+touching the network, or writing the state file.
 
 ## The Jobs page
 

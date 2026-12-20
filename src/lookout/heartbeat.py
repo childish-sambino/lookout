@@ -11,18 +11,32 @@ That URL is the credential, so it is never printed or logged; messages name only
 plain-text report (host, uptime, load, free disk, memory and swap, failed lookout units) that the service shows on
 the check's dashboard.
 
-It always pings the success URL. It never reports a failed unit as a failure, because a job that exits non-zero on
-purpose (a mail provider's outage, say) already pushes through joblog and mustn't page. The one exception is a root
-filesystem with under LOW_DISK_PERCENT free, which POSTs to <url>/fail, since a full disk silently stops every job.
+It pings the success URL unless it finds a problem, then POSTs to <url>/fail, which makes the service alert, and puts
+a `problems:` line first in the report. A problem is a root filesystem with under LOW_DISK_PERCENT free, memory with
+under LOW_MEMORY_PERCENT available, swap more than HIGH_SWAP_PERCENT used, or a lookout unit that has stayed failed
+for FAILED_UNIT_MINUTES across consecutive heartbeats. The service sends its own recovery notice when the next
+success ping lands.
+
+A job that fails once and recovers on its next run doesn't alert when it runs more often than every
+FAILED_UNIT_MINUTES; a job on a longer interval stays failed until its next run, so one failure pages. A job that
+exits non-zero on purpose (a mail provider's outage, say) already pushes through joblog, so only a unit that is still
+failed an hour later counts as stuck. The first heartbeat that sees a unit failed records the time in
+$XDG_STATE_HOME/lookout/heartbeat.json (~/.local/state/lookout/heartbeat.json by default). A unit that fails on every
+run isn't listed as failed while it runs (it is active), so a recorded unit keeps its time while it is active or
+activating and drops out only when it is inactive, meaning its last run succeeded. If that state can't be read, the
+recorded units stay. Each run first waits a random 0 to SAMPLE_JITTER_MAX seconds, so it doesn't sample in lock-step
+with a job on the same interval and always catch it mid-run. An unreadable state file is treated as empty. Where the
+failed units can't be listed (macOS), the file is left alone.
 
 A ping is idempotent, so it is retried on connection errors, timeouts, 5xx answers, and 429 (honoring Retry-After)
 with capped exponential backoff and jitter. Exits 0 once a ping lands and 1 when the last attempt fails or the
-secret is missing. --dry-run prints the report and which URL it would use, and touches neither the secret nor the
-network. Standard library only, and Python 3.9 compatible.
+secret is missing. --dry-run prints the report and which URL it would use, and touches neither the secret, the
+network, nor the state file, and doesn't wait. Standard library only, and Python 3.9 compatible.
 """
 
 import argparse
 import http.client
+import math
 import os
 import random
 import re
@@ -34,12 +48,16 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from lookout import agents, joblog, keychain, machine, systemd
+from lookout import agents, joblog, jsonfile, keychain, machine, systemd
 
 log = joblog.get(__name__)
 
 SECRET = "healthcheck-url"
-LOW_DISK_PERCENT = 5  # free space on / below this reports the check as failed
+LOW_DISK_PERCENT = 10  # free space on / below this reports the check as failed
+LOW_MEMORY_PERCENT = 10  # MemAvailable below this share of MemTotal reports the check as failed
+HIGH_SWAP_PERCENT = 50  # swap used above this share of SwapTotal reports the check as failed
+FAILED_UNIT_MINUTES = 60  # a unit failed this long across heartbeats reports the check as failed
+SAMPLE_JITTER_MAX = 90  # seconds; a run waits up to this long first, so it isn't in lock-step with a job's timer
 ATTEMPTS = 5
 BACKOFF_BASE = 2  # seconds before the second attempt; doubles each time
 BACKOFF_CAP = 60
@@ -136,9 +154,11 @@ def failed_lookout_units(runner=None):
     return parse_failed_units(result.stdout, written_by_lookout)
 
 
-def build_body(host, uptime=None, load=None, disks=(), meminfo=None, failed=None):
-    """The plain-text report. `disks` is [(label, info)]; `failed` is None when the units couldn't be listed."""
-    lines = [f"host: {host}"]
+def build_body(host, uptime=None, load=None, disks=(), meminfo=None, failed=None, problems=()):
+    """The plain-text report. `disks` is [(label, info)]; `failed` is None when the units couldn't be listed;
+    `problems` become a first line."""
+    lines = ["problems: " + "; ".join(problems)] if problems else []
+    lines.append(f"host: {host}")
     if uptime is not None:
         lines.append(f"uptime: {uptime_text(uptime)}")
     if load:
@@ -157,8 +177,97 @@ def read_text(path):
         return ""
 
 
-def gather(proc=Path("/proc"), runner=None, home=None):
-    """(report body, free percent of / or None) for this machine."""
+def state_path():
+    """Where the first-seen times of failed units are kept."""
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "lookout" / "heartbeat.json"
+
+
+def load_failed_since(path):
+    """{unit: epoch seconds it was first seen failed} from the state file; empty when it is missing or unreadable,
+    and an entry whose name isn't a unit name or whose value isn't a finite number is left out (names go to systemctl
+    as arguments)."""
+    try:
+        data = jsonfile.load(path, {})
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    found = {}
+    for name, when in data.items():
+        if not systemd.UNIT_NAME.match(name) or name.startswith("-"):
+            continue
+        if isinstance(when, bool) or not isinstance(when, (int, float)):
+            continue
+        try:
+            when = float(when)
+        except OverflowError:  # an integer too big for a float
+            continue
+        if math.isfinite(when):
+            found[name] = when
+    return found
+
+
+def inactive_units(names, runner=None):
+    """The units among `names` that systemd reports as inactive, which means their last run succeeded. Empty when
+    systemd can't answer, so the caller keeps what it has."""
+    if not names:
+        return set()
+    try:
+        result = (runner or systemd.run)("systemctl", "--user", "show", "-p", "Id", "-p", "ActiveState", *names)
+    except agents.JobError:
+        return set()
+    if result.returncode != 0:
+        return set()
+    inactive = set()
+    for block in (result.stdout or "").split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        if fields.get("ActiveState") == "inactive" and fields.get("Id") in names:
+            inactive.add(fields["Id"])
+    return inactive
+
+
+def stuck_units(failed, path, now, save=True, runner=None):
+    """["<unit> failed for N min", ...] for the units in `failed` that have stayed failed for FAILED_UNIT_MINUTES.
+    Records when each was first seen failed in the state file. A recorded unit that isn't failed now stays recorded
+    unless systemd reports it inactive, since a service that fails on every run is active while it runs. A timer
+    is active whenever it is healthy, so a recorded timer drops out as soon as it isn't failed. Nothing is
+    read or written when `failed` is None (the units couldn't be listed), or written when save is false."""
+    if failed is None:
+        return []
+    before = load_failed_since(path)
+    running = [name for name in before if name not in failed and name.endswith(".service")]
+    gone = inactive_units(running, runner)
+    after = {name: since for name, since in before.items() if name in running and name not in gone}
+    after.update({name: min(before.get(name, now), now) for name in failed})
+    if save and after != before:
+        try:
+            jsonfile.save(path, after)
+        except OSError as err:
+            log.warning(f"heartbeat: couldn't write {path}: {err}")
+    minutes = {name: int((now - after[name]) // 60) for name in failed}
+    return [f"{name} failed for {mins} min" for name, mins in minutes.items() if mins >= FAILED_UNIT_MINUTES]
+
+
+def resource_problems(root, meminfo):
+    """What is wrong with the root disk (disk_info's answer for /), memory, and swap."""
+    problems = []
+    if root is not None and root[0] < LOW_DISK_PERCENT:
+        problems.append(f"root disk {root[0]:.0f}% free")
+    total, available = meminfo.get("MemTotal"), meminfo.get("MemAvailable")
+    if total and available is not None and 100.0 * available / total < LOW_MEMORY_PERCENT:
+        problems.append(f"memory {100.0 * available / total:.0f}% available")
+    swap_total, swap_free = meminfo.get("SwapTotal"), meminfo.get("SwapFree")
+    if swap_total and swap_free is not None:
+        used = 100.0 * (swap_total - swap_free) / swap_total
+        if used > HIGH_SWAP_PERCENT:
+            problems.append(f"swap {used:.0f}% used")
+    return problems
+
+
+def gather(proc=Path("/proc"), runner=None, home=None, state=None, now=None, save=True):
+    """(report body, problems) for this machine. `state` is the state file's path and `now` the epoch seconds;
+    save=False leaves the state file as it is."""
     uptime = None
     fields = read_text(proc / "uptime").split()
     if fields:
@@ -175,14 +284,17 @@ def gather(proc=Path("/proc"), runner=None, home=None):
     home_disk = disk_info(home or Path.home())
     if home_disk and (root is None or home_disk[3] != root[3]):
         disks.append(("~", home_disk))
-    body = build_body(socket.gethostname(), uptime, load, disks, parse_meminfo(read_text(proc / "meminfo")),
-                      failed_lookout_units(runner))
-    return body, (root[0] if root else None)
+    meminfo = parse_meminfo(read_text(proc / "meminfo"))
+    failed = failed_lookout_units(runner)
+    problems = resource_problems(root, meminfo)
+    problems += stuck_units(failed, state or state_path(), time.time() if now is None else now, save, runner)
+    body = build_body(socket.gethostname(), uptime, load, disks, meminfo, failed, problems)
+    return body, problems
 
 
-def ping_url(url, root_free_percent):
-    """The URL to POST to: the success URL, or <url>/fail when / is nearly full."""
-    if root_free_percent is None or root_free_percent >= LOW_DISK_PERCENT:
+def ping_url(url, failing):
+    """The URL to POST to: the success URL, or <url>/fail when the report found a problem."""
+    if not failing:
         return url
     parts = urlsplit(url)
     return urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/fail"))
@@ -244,11 +356,10 @@ def post(url, body, *, opener=urllib.request.urlopen, sleep=time.sleep, jitter=r
 
 
 def run(*, dry_run=False, proc=Path("/proc"), runner=None, opener=urllib.request.urlopen, sleep=time.sleep,
-        jitter=random.random):
-    body, root_free = gather(proc, runner)
+        jitter=random.random, state=None, now=None, spread=SAMPLE_JITTER_MAX):
     if dry_run:
-        failing = root_free is not None and root_free < LOW_DISK_PERCENT
-        print(f"dry run, would POST to the {SECRET} secret's URL{' + /fail' if failing else ''}:\n{body}")
+        body, problems = gather(proc, runner, state=state, now=now, save=False)
+        print(f"dry run, would POST to the {SECRET} secret's URL{' + /fail' if problems else ''}:\n{body}")
         return
     try:
         url = keychain.secret(SECRET).strip()
@@ -256,10 +367,16 @@ def run(*, dry_run=False, proc=Path("/proc"), runner=None, opener=urllib.request
         raise HeartbeatError(str(err)) from None
     if not valid_url(url):
         raise HeartbeatError(f"the {SECRET} secret isn't an http(s) URL without spaces; store it with: {keychain.store_hint(SECRET)}")
-    target = ping_url(url, root_free)
-    post(target, body, opener=opener, sleep=sleep, jitter=jitter)
-    if target != url:
-        log.error(f"heartbeat: the root disk has under {LOW_DISK_PERCENT}% free; reported the check as failed")
+    if spread:
+        delay = jitter() * spread
+        if sys.stderr.isatty():
+            print(f"waiting {delay:.0f} s before sampling, so the sample doesn't line up with the jobs' timers",
+                  file=sys.stderr)
+        sleep(delay)
+    body, problems = gather(proc, runner, state=state, now=now)
+    post(ping_url(url, bool(problems)), body, opener=opener, sleep=sleep, jitter=jitter)
+    if problems:
+        log.error(f"heartbeat: reported the check as failed: {'; '.join(problems)}")
 
 
 def main(argv=None):
