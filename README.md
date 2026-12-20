@@ -193,6 +193,7 @@ Secrets are never printed, and each is stored by name:
 | `pushover-user` | the Pushover user key, shared by every app |
 | `pushover-token-<app>` | that app's API token, one per `push_app` |
 | `pushover-token-jobs` | the shared `jobs` app, used for crash pushes by jobs with no `push_app` |
+| `healthcheck-url` | the ping URL of a dead-man check, read by [`lookout heartbeat`](#dead-man-check) |
 
 On macOS they live in the login Keychain under the macOS user's account:
 
@@ -247,10 +248,34 @@ What each part of a jobs.toml agent becomes:
 list` and the Jobs page read `systemctl --user show`. A unit that fails to start never runs Python, so a job's own
 crash push can't report it.
 
-`lookout deploy` ([below](#deploying-to-another-machine)) does the following for you. By hand, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
+`lookout deploy` ([below](#deploying-to-another-machine)) does the following for you. To prepare a fresh Debian or
+Ubuntu server for it, run [scripts/bootstrap-debian.sh](scripts/bootstrap-debian.sh) once as the login user (it uses
+sudo), from the clone on the machine you deploy from:
 
 ```sh
-# 1. On the server, once: lingering on (as root: loginctl enable-linger <user>), uv and rsync installed.
+ssh -i ~/.config/lookout/deploy_ed25519 <user>@<host> 'bash -s' -- --timezone America/Chicago < scripts/bootstrap-debian.sh
+```
+
+It installs rsync, git (for a repo that depends on a package from git), and the other packages lookout's jobs need,
+uv, turns lingering on, adds a swapfile when there is no swap, and turns on unattended upgrades (the distribution's
+default updates, security fixes included) with a reboot window. Unless told not to, it also makes ssh key-only (only
+when `~/.ssh/authorized_keys` already has a key `ssh-keygen` can read and sshd allows public-key login, so it can't
+lock you out) and turns on a firewall that allows ssh. It is safe to run again: each step says what it did or that it
+was already done, and a second run changes nothing. Apt and installer output goes to
+`~/.cache/lookout-bootstrap/`.
+
+| Option | Does |
+| --- | --- |
+| `--timezone ZONE` | sets the timezone (default: unchanged) |
+| `--swap SIZE` | the swapfile size when the machine has no active swap (default `2G`; `0` skips swap) |
+| `--reboot-time HH:MM` | when unattended upgrades may reboot (default `03:30`) |
+| `--chromium` | also installs the system libraries Playwright's Chromium needs |
+| `--no-harden` | skips the ssh and firewall changes |
+
+By hand, the rest of the setup is, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
+
+```sh
+# 1. On the server, once: run the bootstrap script above (or turn lingering on and install uv and rsync yourself).
 mkdir -p ~/workspace
 # 2. From the Mac, for lookout and for each repo, copy the code and the config:
 cd ~/path/to/repo
@@ -345,7 +370,7 @@ stay where they are, except the config and `files` a job names.
 | `--dry-run` | prints every command, with secret values hidden, and runs none |
 
 The target needs a user with `sudo loginctl enable-linger <user>` done once, [uv](https://docs.astral.sh/uv/) and
-`rsync` installed, and the public half of the deploy key in `~/.ssh/authorized_keys`. Deploy calls the `ssh` binary
+`rsync` installed (the [bootstrap script](#running-on-linux) does all three), and the public half of the deploy key in `~/.ssh/authorized_keys`. Deploy calls the `ssh` binary
 with `IdentitiesOnly=yes` and `ForwardAgent=no`, offering only the one key, so no agent reaches the server.
 
 Give each job that stays on the Mac `hosts = ["mac"]`, so deploying its repo leaves it behind. To move a job to the
@@ -360,7 +385,7 @@ server:
 
 ## CLI
 
-Every command except `secret`, `serve`, and `push` takes `--repo DIR`; without it, the repo is the nearest folder above the working
+Every command except `secret`, `serve`, `push`, and `heartbeat` takes `--repo DIR`; without it, the repo is the nearest folder above the working
 directory that has a `jobs.toml`.
 
 | Command | Does |
@@ -375,6 +400,7 @@ directory that has a `jobs.toml`.
 | `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
+| `lookout heartbeat [--dry-run]` | pings the `healthcheck-url` secret's URL with this machine's state; see [Dead-man check](#dead-man-check) |
 
 `install` checks everything before it touches launchd or systemd, so a mistake never stops a running agent. It refuses when:
 
@@ -383,6 +409,41 @@ directory that has a `jobs.toml`.
 3. an agent's `{python}` is missing (the error names the command that builds the venv);
 4. `push_app` is set and `pushover-user` or `pushover-token-<app>` is missing;
 5. the `preflight` command exits non-zero (it runs from the repo, and its last line goes in the error).
+
+## Dead-man check
+
+If the machine dies or its timers stop, nothing on it can say so. `lookout heartbeat` pings an outside
+[Healthchecks.io](https://healthchecks.io) check (or any compatible service) that alerts when the pings stop, and
+Healthchecks can send that alert to the phone through its Pushover integration.
+
+1. Make a free check with a period of 10 minutes and a grace time of 20 minutes, and add its Pushover integration.
+2. Store its ping URL as the secret `healthcheck-url`. The URL is the credential, so lookout never prints or logs it
+   and names only its host. On the machine that runs the job: `.venv/bin/lookout secret set healthcheck-url`
+   (on macOS, `security add-generic-password -U -a "$USER" -s healthcheck-url -w`). A job that lists the name in
+   `secrets` has `lookout deploy` copy it from the deploying machine's store, so storing it once on the Mac is enough.
+3. Add a job that runs it every 5 minutes. `hidden` keeps it off the Jobs page:
+
+```toml
+[jobs.heartbeat]
+title = "Heartbeat"
+hidden = true
+hosts = ["server"]
+secrets = ["healthcheck-url"]
+
+[[jobs.heartbeat.agents]]
+name = "heartbeat"
+command = ["{python}", "-I", "-m", "lookout", "heartbeat"]
+interval = 300
+log = "tmp/heartbeat.log"
+```
+
+Each ping is a POST whose text body shows on the check's dashboard: the host name, uptime, load average, free disk on
+`/` and on the home folder's filesystem, memory and swap use, and the names of any failed lookout systemd units (left
+out on macOS). The ping always goes to the success URL, so a job that exits non-zero on purpose never pages (its own
+push covers that). The one exception is a root disk with under 5% free, which pings `<url>/fail`, since a full disk
+stops everything without a word. A ping is tried up to 5 times, retrying connection errors, timeouts, 5xx answers, and
+429 (honoring `Retry-After`), and the command exits 1 when the last attempt fails. `--dry-run` prints the report without
+reading the secret or touching the network.
 
 ## The Jobs page
 

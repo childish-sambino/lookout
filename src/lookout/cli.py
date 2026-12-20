@@ -1,4 +1,4 @@
-"""The lookout command: list, check, install, uninstall, on, off, deploy, secret, serve, and push.
+"""The lookout command: list, check, install, uninstall, on, off, deploy, secret, serve, push, and heartbeat.
 
     .venv/bin/lookout list                  each job in the repo's jobs.toml, on or off, with its agents' state
     .venv/bin/lookout check                 validate jobs.toml and the files it names
@@ -13,9 +13,10 @@
     .venv/bin/lookout secret list [PREFIX]  the stored secret names
     .venv/bin/lookout serve --scan DIR      the Jobs page for every jobs.toml under DIR (--repo DIR, --port N)
     .venv/bin/lookout push --title T --message M --app NAME
+    .venv/bin/lookout heartbeat             ping the dead-man check URL stored as the secret healthcheck-url
 
-Every command except secret, serve, and push takes --repo DIR; without it, the repo is the nearest folder at or
-above the working directory that has a jobs.toml.
+Every command except secret, serve, push, and heartbeat takes --repo DIR; without it, the repo is the nearest folder
+at or above the working directory that has a jobs.toml.
 """
 
 import argparse
@@ -24,7 +25,7 @@ import json
 import sys
 from pathlib import Path
 
-from lookout import agents, deploy, joblog, keychain, machine, manifest, push
+from lookout import agents, deploy, heartbeat, joblog, keychain, machine, manifest, push
 from lookout.dashboard import server
 
 log = joblog.get("cli")
@@ -259,6 +260,8 @@ def build_parser():
     p.set_defaults(run=cmd_secret_list)
     sub.add_parser("serve", help="serve the Jobs page (lookout serve --help)", add_help=False)
     sub.add_parser("push", help="send a Pushover notification (lookout push --help)", add_help=False)
+    sub.add_parser("heartbeat", help="ping a dead-man check URL with this machine's state (lookout heartbeat --help)",
+                   add_help=False)
     return parser
 
 
@@ -268,6 +271,8 @@ def main(argv=None):
         return push.main(argv[1:])
     if argv and argv[0] == "serve":
         return server.main(argv[1:])
+    if argv and argv[0] == "heartbeat":
+        return heartbeat.main(argv[1:])
     if argv and argv[0] == "_receive":  # the target's half of a deploy; kept out of --help
         receiver = argparse.ArgumentParser(prog="lookout _receive")
         receiver.add_argument("--repo", type=Path)

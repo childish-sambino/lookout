@@ -53,6 +53,17 @@ class PlainModeTests(JobCase):
         self.assertEqual(err.getvalue(), "hello\nwarning: two\nlines\nerror: bad\n")
 
 
+class StampedTests(JobCase):
+    def test_stamped_adds_the_timestamp_to_plain_lines_and_ends_with_the_block(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with joblog.stamped():
+                log.info("hello")
+                log.error("bad")
+            log.warning("after")
+        self.assertRegex(err.getvalue(), "^" + STAMP + "hello\n" + STAMP + "error: bad\nwarning: after\n$")
+
+
 class JobModeTests(JobCase):
     def test_every_line_is_stamped_info_is_on_stdout_and_plain_mode_returns_after_the_run(self):
         def body():

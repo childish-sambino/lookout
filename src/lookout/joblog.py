@@ -13,9 +13,9 @@ What goes where:
 Plain mode (the default): every log line goes to stderr. Info is the bare message, warnings read
 "warning: msg", errors "error: msg". stdout carries only print() output.
 
-Job mode (only while Job.run is going): every line starts with a local timestamp, info goes to stdout and
-warnings and errors to stderr. launchd and systemd write both to one log file. Tracebacks follow their error line without
-a stamp.
+Job mode (only while Job.run is going): every line starts with a local timestamp, info goes to stdout and warnings and
+errors to stderr. launchd and systemd write both to one log file. Tracebacks follow their error line without a stamp.
+Inside `with joblog.stamped():` lines get the same timestamp but all stay on stderr.
 
     job = joblog.Job("poll", log_path, title="Listing poll", push_app="my-app")
     sys.exit(job.run(body))
@@ -30,6 +30,7 @@ once-a-day memory is a small JSON file next to the log (<log>.json). quiet=True 
 writes an end line only when something was logged, the exit was non-zero, or it's the first run of the day.
 """
 
+import contextlib
 import datetime
 import functools
 import json
@@ -45,13 +46,14 @@ ROTATE_LIMIT = 1_000_000
 JOBS_APP = "jobs"  # the Pushover app for jobs without their own (secret pushover-token-jobs)
 
 _active = None  # the Job whose run() is going
+_stamping = False  # inside stamped()
 
 
 class _Formatter(logging.Formatter):
     def format(self, record):
         tag = "error: " if record.levelno >= logging.ERROR else "warning: " if record.levelno >= logging.WARNING else ""
         lines = record.getMessage().splitlines() or [""]
-        if _active is None:
+        if _active is None and not _stamping:
             text = "\n".join([tag + lines[0]] + lines[1:])
         else:
             stamp = time.strftime("%Y-%m-%d %H:%M:%S ", time.localtime(record.created))
@@ -82,6 +84,18 @@ if not any(getattr(h, "_joblog", False) for h in _BASE.handlers):
     _handler.setFormatter(_Formatter())
     _handler._joblog = True
     _BASE.addHandler(_handler)
+
+
+@contextlib.contextmanager
+def stamped():
+    """Start every log line with a local timestamp, as in job mode, without a Job's start and end lines, rotation,
+    or crash push. Streams stay as in plain mode (everything to stderr)."""
+    global _stamping
+    previous, _stamping = _stamping, True
+    try:
+        yield
+    finally:
+        _stamping = previous
 
 
 def get(name):
