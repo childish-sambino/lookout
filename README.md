@@ -291,6 +291,9 @@ security find-generic-password -a "$USER" -s <name> -w \
 .venv/bin/lookout install <job>
 ```
 
+[docs/server.md](docs/server.md) covers the rest of running jobs on a server: choosing a host, moving jobs without
+running them twice, backups to Google Drive, publishing the Jobs page behind a sign-in, and rebuilding from nothing.
+
 ## Hosts
 
 A machine has a name, and a job or panel with a `hosts` list runs only on the machines it names. A job without one
