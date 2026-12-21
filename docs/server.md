@@ -222,12 +222,3 @@ The order:
 3. `lookout deploy server --off` for each repo, so nothing starts before you've looked.
 4. Add `[serve] allowed_hosts`, then install `cloudflared` with the tunnel's token.
 5. `lookout on` each job, check the Jobs page through its public address, and watch for the next heartbeat.
-
-## Infrastructure as code
-
-The Cloudflare side (the tunnel and its routes, the DNS records, the Access application and policy, and the Google
-login method) can be described with Cloudflare's Terraform provider, which turns steps 1 through 4 of the publishing
-section into an apply. The Google side can't: Google offers no public API for a personal project's consent screen or
-for creating OAuth clients of the Desktop and Web types, so those stay clicks in the console. With one server and a
-handful of hostnames, writing the steps down was less work than the Terraform; it pays off once you run several
-servers or rebuild often.
