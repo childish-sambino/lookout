@@ -278,6 +278,22 @@ def guard_busy(answers, host):
                               "deploy once with --force while the job is idle")
 
 
+def guard_clean(folders):
+    """Refuses when a checkout has changes to tracked files that aren't committed. Deploy copies the working tree,
+    so an edit in progress, yours or another session's, would go to the target half-done. Untracked files are
+    copied as before."""
+    for folder in folders:
+        result = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=str(folder),
+                                capture_output=True, text=True)
+        if result.returncode != 0:
+            raise DeployError(f"{folder} isn't a git checkout")
+        changed = [line[3:] for line in result.stdout.splitlines()]
+        if changed:
+            more = f", and {len(changed) - 5} more" if len(changed) > 5 else ""
+            raise DeployError(f"{folder} has uncommitted changes ({', '.join(changed[:5])}{more}). Deploy copies the "
+                              "working tree, so commit them or set them aside first, or deploy with --allow-dirty")
+
+
 def _show(argv, input=None):
     print(shlex.join(argv))
     if input is not None:
@@ -300,12 +316,13 @@ def pick_jobs(m, host, only):
 
 
 def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_secrets=False, dry_run=False,
-           force=False, runner=run):
+           force=False, allow_dirty=False, runner=run):
     """Copy the repo (and lookout) to `host` and install the repo's jobs that run there (just those in `only`, when
     given). Jobs already installed on the host keep their on or off state; `start` says whether the ones added now
     start. A seed (a job's config or file) that the host already has isn't copied again unless `overwrite_files`,
     which needs `only` once the repo is on the host. A job of the repo whose `busy` command says it is mid-run stops
-    the deploy before anything is copied, unless `force`. Every other refusal that can be made here comes before
+    the deploy before anything is copied, unless `force`, and so do uncommitted changes to tracked files in the
+    repo or the lookout clone, unless `allow_dirty`. Every other refusal that can be made here comes before
     the first remote call. Returns 0."""
     from lookout import cli  # cli imports this module for the deploy command
     repo = Path(repo).resolve()
@@ -326,6 +343,8 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
         raise DeployError("jobs.toml has errors:\n  " + "\n  ".join(errors))
     if start:
         guard_duplicates(jobs)
+    if not allow_dirty:
+        guard_clean((m.repo, clone))
     secret_names = plan_secrets(jobs)
     seeds = _seeds(m.repo, jobs)
     every_seed = sorted({rel for job in m.jobs.values() for rel in _seed_paths(job)})  # no deploy replaces these

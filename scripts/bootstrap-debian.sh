@@ -26,7 +26,9 @@ Options:
                        default 2G, and 0 skips swap
   --reboot-time HH:MM  when unattended-upgrades may reboot for an update; default 03:30
   --chromium           also install the system libraries Playwright's Chromium needs
-  --cloudflared        also install cloudflared from Cloudflare's apt repository, for a tunnel run as a job
+  --cloudflared        also install cloudflared from Cloudflare's apt repository, for a tunnel run as a job, and
+                       let unattended upgrades update it
+  --rclone             also install rclone, for a backup to cloud storage
   --no-harden          skip the ssh and firewall changes
   -h, --help           show this help
 EOF
@@ -50,6 +52,7 @@ SWAP_SIZE="2G"
 REBOOT_TIME="03:30"
 CHROMIUM=0
 CLOUDFLARED=0
+RCLONE=0
 HARDEN=1
 
 parse_args() {
@@ -74,6 +77,10 @@ parse_args() {
         ;;
       --cloudflared)
         CLOUDFLARED=1
+        shift
+        ;;
+      --rclone)
+        RCLONE=1
         shift
         ;;
       --no-harden)
@@ -347,6 +354,12 @@ step_chromium() {
 
 step_cloudflared() {
   [ "$CLOUDFLARED" = 1 ] || return 0
+  # Unattended upgrades cover only the distribution's own packages unless another origin is named. An upgrade
+  # replaces the binary; the running tunnel picks it up at its next restart.
+  put_file /etc/apt/apt.conf.d/53lookout-cloudflared 'Unattended-Upgrade::Origins-Pattern { "origin=cloudflared"; };'
+  if [ "$FILE_CHANGED" = 1 ]; then
+    say "cloudflared: unattended upgrades now cover it"
+  fi
   if [ -x /usr/bin/cloudflared ]; then
     say "cloudflared: already installed ($(/usr/bin/cloudflared --version | awk '{ print $3 }'))"
     return
@@ -364,6 +377,17 @@ step_cloudflared() {
   run_logged cloudflared-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y cloudflared
   [ -x /usr/bin/cloudflared ] || die "apt installed cloudflared but /usr/bin/cloudflared isn't there (see $LOG_DIR/cloudflared-install.log)"
   say "cloudflared: installed ($(/usr/bin/cloudflared --version | awk '{ print $3 }'))"
+}
+
+step_rclone() {
+  [ "$RCLONE" = 1 ] || return 0
+  if command -v rclone >/dev/null 2>&1; then
+    say "rclone: already installed ($(rclone version | sed -n 1p))"
+    return
+  fi
+  run_logged rclone-update sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update
+  run_logged rclone-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y rclone
+  say "rclone: installed ($(rclone version | sed -n 1p))"
 }
 
 summary() {
@@ -408,6 +432,7 @@ main() {
   fi
   step_chromium
   step_cloudflared
+  step_rclone
   summary
 }
 

@@ -237,7 +237,7 @@ The order:
 
 1. Create the server with your deploy key's public half and run the bootstrap script, with `--cloudflared` when a
    tunnel job publishes the dashboards.
-2. Install rclone, put back `rclone.conf`, and restore each repo's `data/` from Drive. Doing this before the deploy
+2. Install rclone (the bootstrap script's `--rclone`), put back `rclone.conf`, and restore each repo's `data/` from Drive. Doing this before the deploy
    means the deploy finds the state already there and leaves it alone.
 3. `lookout deploy server --off` for each repo, so nothing starts before you've looked.
 4. Add `[serve] allowed_hosts`.

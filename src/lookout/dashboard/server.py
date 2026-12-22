@@ -5,11 +5,16 @@ on/off switch and its settings, and every panel's items, which the panel's own c
 
 --scan DIR reads `<DIR>/*/jobs.toml` (skipping linked git worktrees), and --repo DIR names one repo. Both are read
 again on every request, so an edit to a jobs.toml shows on the next refresh. Standard library only.
+
+The page loads lookout's code once, so after a deploy or an upgrade replaces that code it would read newer
+jobs.toml files with old rules. Run as a job (no terminal), it stops when the package's files change, and its
+keep_alive agent starts it again on the new code.
 """
 
 import argparse
 import json
 import sys
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -23,6 +28,8 @@ from lookout.dashboard.registry import Sources
 PORT = 8765
 PAGE_DIR = Path(__file__).resolve().parent
 STATIC = PAGE_DIR / "static"
+PACKAGE = PAGE_DIR.parent
+CODE_CHECK = 30  # seconds between looks at the package's files
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".woff2": "font/woff2"}
 
 
@@ -135,6 +142,31 @@ def make_handler(sources, port=PORT, runner=None, allowed=()):
     return Handler
 
 
+def code_signature(package=PACKAGE):
+    """The path, size, and modified time of every .py file in the lookout package: what differs once the code this
+    process loaded has been replaced on disk."""
+    found = []
+    for path in sorted(Path(package).rglob("*.py")):
+        try:
+            info = path.stat()
+        except OSError:  # removed between the listing and the look
+            continue
+        found.append((str(path), info.st_size, info.st_mtime_ns))
+    return tuple(found)
+
+
+def stop_when_code_changes(httpd, stopped, signature=code_signature, interval=CODE_CHECK):
+    """Shut the server down once the package's files differ from what they were when this began. `stopped.wait`
+    paces the looks and ends them early when it returns True."""
+    loaded = signature()
+    while not stopped.wait(interval):
+        if signature() != loaded:
+            print("lookout's code changed on disk, so the page is stopping; its keep_alive agent starts it again "
+                  "with the new code", flush=True)
+            httpd.shutdown()
+            return
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="lookout serve", description="Serve the Jobs page.")
     parser.add_argument("--scan", action="append", default=[], type=Path, metavar="DIR",
@@ -154,10 +186,16 @@ def main(argv=None):
     # The host guard needs the bound port, which differs from args.port when that is 0.
     httpd.RequestHandlerClass = make_handler(Sources(args.scan, args.repo), httpd.server_port, allowed=allowed)
     print(f"Jobs page at http://localhost:{httpd.server_port}/jobs (Ctrl-C to stop)", flush=True)
+    stopped = threading.Event()
+    if not sys.stdout.isatty():  # in a terminal, the person who started it decides when it restarts
+        threading.Thread(target=stop_when_code_changes, args=(httpd, stopped), daemon=True).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        stopped.set()
+        httpd.server_close()
     return 0
 
 

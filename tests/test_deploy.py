@@ -513,6 +513,38 @@ class BusyTest(DeployCase):
         self.assertEqual(self.runner.calls, [])
 
 
+class DirtyTest(DeployCase):
+    """Deploy copies the working tree, so uncommitted changes to tracked files stop it before any call."""
+
+    def commit(self, folder):
+        for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "all"]):
+            subprocess.run(["git", *args], cwd=str(folder), check=True)
+
+    def test_an_edit_or_a_deletion_of_a_tracked_file_in_the_repo_or_the_clone_is_refused_and_named(self):
+        self.commit(self.repo)
+        self.commit(self.clone)
+        self.assertEqual(self.deploy(), 0)  # both clean; the fixture's untracked data and logs don't count
+        put(self.repo, "scripts/a.py", "half an edit")
+        (self.repo / "notes.txt").unlink()
+        with self.assertRaisesRegex(deploy.DeployError, r"homeroom has uncommitted changes \(notes.txt, scripts/a.py\)"
+                                                        r".* or deploy with --allow-dirty"):
+            self.deploy()
+        self.runner = FakeRunner()
+        self.assertEqual(self.deploy(allow_dirty=True), 0)
+        self.commit(self.repo)
+        put(self.clone, "src/lookout/cli.py", "half an edit")
+        self.runner = FakeRunner()
+        with self.assertRaisesRegex(deploy.DeployError, r"lookout has uncommitted changes \(src/lookout/cli.py\)"):
+            self.deploy()
+        self.assertEqual(self.runner.calls, [])
+
+    def test_a_new_file_that_isnt_tracked_yet_still_deploys(self):
+        self.commit(self.repo)
+        put(self.repo, "scripts/new.py")
+        self.assertEqual(self.deploy(), 0)
+        self.assertIn("scripts/new.py", self.runner.call("copy workspace/homeroom/")[1])
+
+
 class HelpersTest(DeployCase):
     def test_the_ssh_and_rsync_commands_use_the_key_port_and_user_of_the_target(self):
         target = machine.target("server")

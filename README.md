@@ -271,7 +271,8 @@ was already done, and a second run changes nothing. Apt and installer output goe
 | `--swap SIZE` | the swapfile size when the machine has no active swap (default `2G`; `0` skips swap) |
 | `--reboot-time HH:MM` | when unattended upgrades may reboot (default `03:30`) |
 | `--chromium` | also installs the system libraries Playwright's Chromium needs |
-| `--cloudflared` | also installs `cloudflared` from Cloudflare's apt repository, for [a tunnel run as a job](docs/server.md#publishing-the-jobs-page-behind-a-sign-in) |
+| `--cloudflared` | also installs `cloudflared` from Cloudflare's apt repository, for [a tunnel run as a job](docs/server.md#publishing-the-jobs-page-behind-a-sign-in), and lets unattended upgrades update it (a running tunnel uses the new binary from its next restart) |
+| `--rclone` | also installs `rclone`, for [the backup](docs/server.md#backups) |
 | `--no-harden` | skips the ssh and firewall changes |
 
 By hand, the rest of the setup is, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
@@ -368,6 +369,8 @@ stay where they are, except the config and `files` a job names.
 
 A deploy stops and starts every job it installs, and replaces the code under the rest of the repo's jobs. A job that runs for hours (a session that lasts the trading day, say) can refuse that with a `busy` command in jobs.toml. Before anything is copied, deploy runs it on the target, in the repo's copy there, for every job of the repo that has one, whichever jobs are being deployed. Exit 0 means the job is mid-run, and the deploy stops with the command's last line as the reason. Exit 1 means it may be restarted. Any other exit also stops the deploy, since it couldn't tell; that happens once when the copy on the target predates the command, and `--force` while the job is idle gets past it.
 
+Deploy copies the working tree, not the last commit. So it refuses when the repo or the lookout clone has uncommitted changes to tracked files, which would otherwise reach the target half-done, whether the edit is yours or another session's. Commit them or set them aside, or pass `--allow-dirty`. Untracked files that aren't ignored are copied either way.
+
 | Flag | Does |
 | --- | --- |
 | `--job ID` | deploys only that job and its seeds and secrets (repeatable) |
@@ -375,6 +378,7 @@ A deploy stops and starts every job it installs, and replaces the code under the
 | `--overwrite-files` | replaces the target's copy of the deployed jobs' `config` and `files`; needs `--job` once the repo is on the target, so it replaces only the named jobs' files (a file another job also lists included) |
 | `--update-secrets` | replaces secrets the target already has |
 | `--force` | skips the jobs' `busy` commands |
+| `--allow-dirty` | deploys even with uncommitted changes to tracked files |
 | `--dry-run` | prints every command, with secret values hidden, and runs none |
 
 The target needs a user with `sudo loginctl enable-linger <user>` done once, [uv](https://docs.astral.sh/uv/) and
@@ -405,7 +409,7 @@ directory that has a `jobs.toml`.
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists or units |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
 | `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names (on macOS, the Keychain's) |
-| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--force] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
+| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--force] [--allow-dirty] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 | `lookout heartbeat [--dry-run]` | pings the `healthcheck-url` secret's URL with this machine's state; see [Dead-man check](#dead-man-check) |
@@ -476,7 +480,7 @@ on/off switch, the service manager's state for each agent, the tail of its logs,
 
 `--scan DIR` reads `DIR/*/jobs.toml`, one level down, in folder-name order. `--repo DIR` names a repo outright. Both
 repeat. Scanning skips linked git worktrees (a `.git` file instead of a folder), so a branch's copy of a manifest
-never shows beside the real one. Everything is read again on every request, so an edit to a `jobs.toml` shows on the
+never shows beside the real one. The page loads lookout's own code once, so when it runs as a job it stops as soon as the package's files change (a deploy, a pull, an upgrade) and its `keep_alive` agent starts it again on the new code; started from a terminal, it keeps running. Everything else is read again on every request, so an edit to a `jobs.toml` shows on the
 next refresh. A manifest that doesn't load becomes one error row, with the error as its log, and the jobs beside it
 still show. To keep the page running, declare it as a job in one repo's `jobs.toml` (`command = ["{python}", "-I",
 "-m", "lookout", "serve", "--scan", "{repo}/.."]`, `keep_alive = true`, `hidden = true`) and `lookout install` it.

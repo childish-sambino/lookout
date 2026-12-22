@@ -40,7 +40,8 @@ class BootstrapTests(unittest.TestCase):
         for flag in ("-h", "--help"):
             result = self.run_script(flag)
             self.assertEqual(result.returncode, 0, result.stderr)
-            for option in ("--timezone", "--swap", "--reboot-time", "--chromium", "--cloudflared", "--no-harden"):
+            for option in ("--timezone", "--swap", "--reboot-time", "--chromium", "--cloudflared", "--rclone",
+                           "--no-harden"):
                 self.assertIn(option, result.stdout)
         self.assertFalse(self.touched.exists())
         self.assertFalse((self.dir / ".cache").exists())

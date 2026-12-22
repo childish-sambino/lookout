@@ -7,7 +7,8 @@
     .venv/bin/lookout uninstall JOB         stop the job's agents and remove their units
     .venv/bin/lookout on JOB | off JOB      switch an installed job's agents on or off
     .venv/bin/lookout deploy HOST           copy the repo and lookout to HOST and install its jobs there
-                                            (--job ID, --off, --overwrite-files, --update-secrets, --force, --dry-run)
+                                            (--job ID, --off, --overwrite-files, --update-secrets, --force,
+                                            --allow-dirty, --dry-run)
     .venv/bin/lookout secret set NAME       store a secret in ~/.config/lookout/secrets (Linux; the value is
                                             prompted for, or read from stdin when it's piped)
     .venv/bin/lookout secret list [PREFIX]  the stored secret names
@@ -207,7 +208,8 @@ def cmd_secret_list(args):
 def cmd_deploy(args):
     return deploy.deploy(args.repo or manifest.find_repo(), args.host, only=args.job, start=not args.off,
                          overwrite_files=args.overwrite_files, update_secrets=args.update_secrets,
-                         dry_run=args.dry_run, force=args.force)
+                         dry_run=args.dry_run, force=args.force,
+                         allow_dirty=args.allow_dirty)
 
 
 def cmd_receive(args):
@@ -250,6 +252,8 @@ def build_parser():
                    help="replace the target's copy of each deployed job's config and files (needs --job once the repo is "
                         "there)")
     p.add_argument("--update-secrets", action="store_true", help="replace secrets the target already has")
+    p.add_argument("--allow-dirty", action="store_true",
+                   help="deploy even when the repo or the lookout clone has uncommitted changes to tracked files")
     p.add_argument("--force", action="store_true",
                    help="deploy without asking the jobs' `busy` commands, even if that cuts one off mid-run")
     p.add_argument("--dry-run", action="store_true", help="print the commands without running any (secrets hidden)")

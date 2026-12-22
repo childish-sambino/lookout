@@ -602,5 +602,40 @@ class ServeCommand(unittest.TestCase):
         httpd.assert_not_called()
 
 
+class CodeWatchTest(unittest.TestCase):
+    def test_the_signature_changes_when_a_package_file_is_edited_added_or_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)
+            (package / "sub").mkdir()
+            (package / "a.py").write_text("one")
+            (package / "sub" / "b.py").write_text("two")
+            (package / "notes.txt").write_text("not code")
+            first = server.code_signature(package)
+            (package / "notes.txt").write_text("still not code")
+            self.assertEqual(server.code_signature(package), first)
+            (package / "sub" / "b.py").write_text("three")
+            edited = server.code_signature(package)
+            (package / "c.py").write_text("")
+            added = server.code_signature(package)
+            (package / "a.py").unlink()
+            self.assertEqual(len({first, edited, added, server.code_signature(package)}), 4)
+
+    def test_the_server_is_shut_down_at_the_first_look_that_finds_new_code_and_not_before(self):
+        looks = iter(["v1", "v1", "v1", "v2", "v2"])
+        httpd, stopped = mock.Mock(), mock.Mock()
+        stopped.wait.return_value = False
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            server.stop_when_code_changes(httpd, stopped, signature=lambda: next(looks), interval=7)
+        self.assertEqual(stopped.wait.call_args_list, [mock.call(7)] * 3)
+        httpd.shutdown.assert_called_once_with()
+        self.assertIn("lookout's code changed on disk", out.getvalue())
+
+    def test_a_server_that_is_stopping_anyway_ends_the_watch_without_a_shutdown(self):
+        httpd, stopped = mock.Mock(), mock.Mock()
+        stopped.wait.return_value = True
+        server.stop_when_code_changes(httpd, stopped, signature=lambda: "v1")
+        httpd.shutdown.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
