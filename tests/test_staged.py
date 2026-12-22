@@ -11,6 +11,7 @@ import subprocess
 import time
 from unittest import mock
 
+import lookout
 from lookout import cli, deploy, staged
 from test_deploy import MANIFEST, PROBE, DeployCase, FakeRunner, ReceiveCase, put
 
@@ -154,6 +155,10 @@ class StageThereTest(ReceiveCase):
         super().setUp()
         put(self.repo, ".venv/bin/lookout")
         self.pushed = []
+        # A target's lookout is a plain copy with no .git, which is where these commands run.
+        self.plain = self.workspace / "lookout-copy"
+        put(self.plain, "src/lookout/__init__.py")
+        self.assertEqual(self.plain.parent, self.workspace)
 
     def request(self, **changes):
         base = {"id": "s1", "payload": self.payload_for(), "repo": "homeroom",
@@ -306,7 +311,7 @@ class StageThereTest(ReceiveCase):
         self.assertEqual(staged.pending(), {})
         self.assertFalse((self.workspace / ".staged" / "homeroom").exists())
         self.stage()
-        with mock.patch.object(deploy, "lookout_root", return_value=self.clone), \
+        with mock.patch.object(lookout, "__file__", str(self.plain / "src" / "lookout" / "__init__.py")), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(cli.main(["staged"]), 0)
             self.assertEqual(cli.main(["staged", "--cancel", "homeroom"]), 0)
@@ -320,13 +325,28 @@ class StageThereTest(ReceiveCase):
         for name in ("../homeroom", "..", ".", str(self.repo), "homeroom/data"):
             with self.assertRaisesRegex(deploy.DeployError, "isn't a repo's folder name"):
                 staged.discard(name, self.workspace)
-        with mock.patch.object(deploy, "lookout_root", return_value=self.clone), \
+        with mock.patch.object(lookout, "__file__", str(self.plain / "src" / "lookout" / "__init__.py")), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["staged", "--cancel", "../homeroom"]), 1)
         self.assertTrue((self.repo / "data/keep.json").exists())
 
+    def test_the_timers_command_applies_what_is_staged_from_a_lookout_that_is_not_a_git_checkout(self):
+        self.stage()
+        calls = []
+
+        def idle(argv, **kwargs):
+            calls.append(argv[0])
+            return subprocess.CompletedProcess(argv, 1 if argv[-1] == "busy" else 0, "", "")
+        with mock.patch.object(lookout, "__file__", str(self.plain / "src" / "lookout" / "__init__.py")), \
+                mock.patch.object(subprocess, "run", idle), mock.patch.object(staged, "_push", lambda *a: None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(staged.workspace(), self.workspace)
+            self.assertEqual(cli.main(["apply-staged"]), 0)
+        self.assertEqual(calls[-1], str(self.repo / ".venv/bin/lookout"))
+        self.assertEqual(staged.pending(), {})
+
     def test_the_hidden_stage_command_reads_the_stage_from_stdin(self):
-        with mock.patch.object(deploy, "lookout_root", return_value=self.clone), \
+        with mock.patch.object(lookout, "__file__", str(self.plain / "src" / "lookout" / "__init__.py")), \
                 mock.patch("sys.stdin", io.StringIO(json.dumps(self.request()))), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["_stage"]), 0)

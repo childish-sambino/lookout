@@ -236,11 +236,11 @@ def cmd_stage(args):
         request = json.load(sys.stdin)
     except ValueError:
         raise deploy.DeployError("bad staged deploy") from None
-    return staged.stage(request, deploy.lookout_root().parent, datetime.datetime.now(datetime.timezone.utc))
+    return staged.stage(request, staged.workspace(), datetime.datetime.now(datetime.timezone.utc))
 
 
 def cmd_apply_staged(args):
-    staged.apply_all(deploy.lookout_root().parent, datetime.datetime.now(datetime.timezone.utc))
+    staged.apply_all(staged.workspace(), datetime.datetime.now(datetime.timezone.utc))
     return 0
 
 
@@ -253,7 +253,7 @@ def cmd_staged(args):
             remote += f" --cancel {shlex.quote(args.cancel)}"
         return deploy.run(deploy.ssh_command(target) + [remote]).returncode
     if args.cancel:
-        had = staged.discard(args.cancel, deploy.lookout_root().parent)
+        had = staged.discard(args.cancel, staged.workspace())
         print(f"dropped the deploy staged for {args.cancel}" if had else f"nothing is staged for {args.cancel}")
         return 0
     found = staged.pending()

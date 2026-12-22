@@ -22,6 +22,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import lookout
 from lookout import deploy, joblog, machine
 
 log = joblog.get("staged")
@@ -36,6 +37,12 @@ BUSY_TIMEOUT = 60                    # seconds a `busy` command gets to answer
 
 def folder():
     return machine.config_dir() / FOLDER
+
+
+def workspace():
+    """The folder that holds the lookout clone and every deployed repo, from where this lookout is. A target's copy
+    of lookout is not a git checkout, so nothing about git is asked."""
+    return Path(lookout.__file__).resolve().parents[3]
 
 
 def _name(repo):
@@ -231,13 +238,14 @@ def _push(title, message):
         log.warning(f"couldn't push ({err})")
 
 
-def apply_all(workspace, now, runner=subprocess.run, notify=_push):
+def apply_all(workspace, now, runner=None, notify=None):
     """Apply every stage that is due and whose jobs are idle. Returns the number applied.
 
     A stage is marked as being applied before anything changes, so one that is cut off partway (a crash, a reboot)
     is found on a later run, marked failed, and pushed, and is never applied twice. Every write and delete checks
     that the file still holds the same stage, so a newer stage, a cancel, or an ordinary deploy that arrives in
     between is left alone."""
+    runner, notify = runner or subprocess.run, notify or _push
     applied = 0
     for name, stage in pending().items():
         if stage.get("failed"):
