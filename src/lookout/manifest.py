@@ -93,6 +93,7 @@ class Job:
     hosts: Optional[Tuple[str, ...]] = None  # None: every machine
     secrets: Tuple[str, ...] = ()  # names (or `prefix*`) the job needs on a machine it's deployed to
     files: Tuple[Path, ...] = ()  # gitignored files or folders the job needs on a new machine
+    busy: Tuple[str, ...] = ()  # a command that exits 0 while the job mustn't be restarted, 1 when it may be
 
     def agent(self, name):
         for agent in self.agents:
@@ -262,7 +263,7 @@ class _Reader:
 AGENT_KEYS = ("name", "command", "interval", "keep_alive", "throttle", "log", "cwd", "env")
 FIELD_KEYS = ("path", "label", "kind", "help", "default", "min", "max")
 JOB_KEYS = ("title", "group", "about", "push_app", "preflight", "config", "logs", "activity", "hidden", "links",
-            "after_off", "agents", "sections", "hosts", "secrets", "files")
+            "after_off", "agents", "sections", "hosts", "secrets", "files", "busy")
 PANEL_KEYS = ("title", "group", "about", "command", "log", "links", "hosts")
 
 
@@ -364,6 +365,7 @@ def _job(r, job_id, raw, label_prefix, python, group):
             r.fail(f"{where}.secrets", f"{name!r} must be letters, digits, dots, underscores, and hyphens, "
                                        "starting with a letter or digit, and may end in * to match a prefix")
     files = r.strings(t, "files", where) or []
+    busy = r.strings(t, "busy", where)
     return Job(
         repo=r.repo, id=job_id, title=r.string(t, "title", where, required=True),
         group=r.string(t, "group", where, default=group), about=r.string(t, "about", where, default=""),
@@ -376,7 +378,8 @@ def _job(r, job_id, raw, label_prefix, python, group):
         after_off=tuple(r.command(r.strings({"c": c}, "c", f"{where}.after_off[{i}]", required=True),
                                   f"{where}.after_off[{i}]") for i, c in enumerate(after_off)),
         agents=agents, sections=sections, python=python, hosts=r.hosts(t, "hosts", where),
-        secrets=tuple(secrets), files=tuple(r.inside(f, f"{where}.files") for f in files))
+        secrets=tuple(secrets), files=tuple(r.inside(f, f"{where}.files") for f in files),
+        busy=r.command(busy, f"{where}.busy") if busy else ())
 
 
 def _panel(r, panel_id, raw, group):

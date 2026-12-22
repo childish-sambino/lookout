@@ -459,6 +459,60 @@ class DeployTest(DeployCase):
             self.assertEqual(cli.main(["deploy", "server", "--repo", str(self.repo), "--dry-run"]), 0)
 
 
+class BusyTest(DeployCase):
+    """A job with a `busy` command is asked on the target, in the probe, before anything is copied."""
+
+    manifest_text = MANIFEST.replace('files = ["data/xbox"]\n',
+                                     'files = ["data/xbox"]\nbusy = ["{python}", "-I", "scripts/a.py", "busy"]\n')
+    THERE = PROBE.replace("repo=no", "repo=yes")
+
+    def test_the_probe_asks_in_the_repo_with_a_repo_relative_command_even_when_another_job_is_deployed(self):
+        self.runner = FakeRunner(probe=self.THERE + "busy=xbox 1 \n")
+        self.assertEqual(self.deploy(only=["duo"]), 0)
+        probe = self.runner.call("probe")[1]
+        self.assertIn("if test -d workspace/homeroom; then out=$(cd workspace/homeroom && .venv/bin/python -I "
+                      "scripts/a.py busy 2>&1 </dev/null); echo \"busy=xbox $? ", probe)
+        self.assertEqual(self.runner.kinds()[-1], "receive")
+
+    def test_the_probes_line_carries_the_commands_exit_code_and_its_last_line(self):
+        repo = self.dir / "there"
+        put(repo, "say.sh", "echo first\necho 'in a session since 9:25'\nexit \"$1\"\n")
+        for code in (0, 1, 3):
+            script = deploy.probe_script(str(self.dir / "ws"), str(repo), busy=[("xbox", ["sh", "say.sh", str(code)])])
+            out = subprocess.run(["sh", "-s"], input=script, capture_output=True, text=True, check=True).stdout
+            self.assertEqual(deploy.parse_probe(out)["busy"], [("xbox", code, "in a session since 9:25")])
+        script = deploy.probe_script(str(self.dir / "ws"), str(self.dir / "nowhere"), busy=[("xbox", ["sh", "say.sh"])])
+        out = subprocess.run(["sh", "-s"], input=script, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(deploy.parse_probe(out)["busy"], [])  # a first deploy has nothing to ask
+
+    def test_a_busy_job_stops_the_deploy_before_anything_is_copied(self):
+        self.runner = FakeRunner(probe=self.THERE + "busy=xbox 0 in a session since 9:25\n")
+        with self.assertRaisesRegex(deploy.DeployError, "xbox is busy on server: in a session since 9:25. A deploy "
+                                                        "would restart it partway, so deploy when it's done, or with "
+                                                        "--force"):
+            self.deploy(only=["duo"])
+        self.assertEqual(self.runner.kinds(), ["probe"])
+
+    def test_an_answer_that_is_neither_yes_nor_no_stops_the_deploy_too(self):
+        self.runner = FakeRunner(probe=self.THERE + "busy=xbox 2 invalid choice: 'busy'\n")
+        with self.assertRaisesRegex(deploy.DeployError, r"couldn't tell whether xbox is busy on server: its busy "
+                                                        r"command exited 2 \(invalid choice: 'busy'\). If the copy "
+                                                        "there predates the command, deploy once with --force"):
+            self.deploy()
+        self.assertEqual(self.runner.kinds(), ["probe"])
+
+    def test_force_doesnt_ask(self):
+        self.runner = FakeRunner(probe=self.THERE)
+        self.assertEqual(self.deploy(force=True), 0)
+        self.assertNotIn("busy", self.runner.call("probe")[1])
+
+    def test_check_names_a_busy_script_that_doesnt_exist(self):
+        (self.repo / "jobs.toml").write_text(self.manifest_text.replace('"scripts/a.py", "busy"', '"scripts/b.py"'))
+        with self.assertRaisesRegex(deploy.DeployError, r"jobs.xbox.busy: scripts/b.py doesn't exist"):
+            self.deploy()
+        self.assertEqual(self.runner.calls, [])
+
+
 class HelpersTest(DeployCase):
     def test_the_ssh_and_rsync_commands_use_the_key_port_and_user_of_the_target(self):
         target = machine.target("server")

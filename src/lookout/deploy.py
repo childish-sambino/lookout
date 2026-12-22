@@ -101,10 +101,11 @@ def remote_dir(target, folder):
     return f"{target.workspace}/{folder}"
 
 
-def probe_script(workspace, remote_repo=None, seeds=()):
+def probe_script(workspace, remote_repo=None, seeds=(), busy=()):
     """A POSIX sh script that prints what the target has: its OS, uv, rsync, lingering, and user, `repo=yes` when the
-    repo's folder is already there, and `have=<path>` for each seed that already exists. It then makes the
-    workspace folder."""
+    repo's folder is already there, and `have=<path>` for each seed that already exists. For each (job id, command)
+    in `busy` it runs the command in the repo, when the repo is there, and prints `busy=<id> <exit code> <the last
+    line it wrote>`. It then makes the workspace folder."""
     lines = [REMOTE_PATH,
              'echo "os=$(uname -s)"',
              'echo "uv=$(command -v uv || true)"',
@@ -116,6 +117,10 @@ def probe_script(workspace, remote_repo=None, seeds=()):
         for seed in seeds:
             lines.append(f"test -e {shlex.quote(remote_repo + '/' + seed)} && echo {shlex.quote('have=' + seed)} "
                          "|| true")
+        for job_id, argv in busy:
+            lines.append(f"if test -d {shlex.quote(remote_repo)}; then "
+                         f"out=$(cd {shlex.quote(remote_repo)} && {shlex.join(argv)} 2>&1 </dev/null); "
+                         f'echo "busy={job_id} $? $(printf \'%s\\n\' "$out" | tail -n 1)"; fi')
     lines.append(f"mkdir -p {shlex.quote(workspace)}")
     return "\n".join(lines) + "\n"
 
@@ -139,12 +144,17 @@ def lookout_root():
 
 
 def parse_probe(text):
-    """The probe's `key=value` lines as a dict, with every `have=` path gathered under "have"."""
-    found = {"have": []}
+    """The probe's `key=value` lines as a dict, with every `have=` path gathered under "have" and every `busy=`
+    answer under "busy" as (job id, exit code, last line)."""
+    found = {"have": [], "busy": []}
     for line in (text or "").splitlines():
         key, sep, value = line.partition("=")
         if key == "have" and sep:
             found["have"].append(value)
+        elif key == "busy" and sep:
+            job_id, _, rest = value.partition(" ")
+            code, _, said = rest.partition(" ")
+            found["busy"].append((job_id, int(code) if code.isdigit() else -1, said.strip()))
         elif sep:
             found[key.strip()] = value.strip()
     return found
@@ -248,6 +258,26 @@ def guard_duplicates(jobs):
         raise DeployError(f"{job.id} is on here and would also run on the target; {fix}, or deploy with --off")
 
 
+def _busy_commands(m, host):
+    """(job id, command) for each of the repo's jobs on `host` that has a `busy` command, with the command's first
+    item relative to the repo when it's inside it. Every such job is asked, not just the ones being deployed, since
+    the copy replaces the code all of them are running."""
+    return [(job.id, [PurePosixPath(job.rel(job.busy[0])).as_posix(), *job.busy[1:]])
+            for job in m.jobs.values() if job.busy and machine.runs_on(job.hosts, host)]
+
+
+def guard_busy(answers, host):
+    """Refuses when a job's `busy` command said it is mid-run (exit 0), or didn't give a plain no (exit 1)."""
+    for job_id, code, said in answers:
+        if code == 0:
+            raise DeployError(f"{job_id} is busy on {host}{': ' + said if said else ''}. A deploy would restart it "
+                              "partway, so deploy when it's done, or with --force")
+        if code != 1:
+            raise DeployError(f"couldn't tell whether {job_id} is busy on {host}: its busy command exited {code}"
+                              f"{' (' + said + ')' if said else ''}. If the copy there predates the command, "
+                              "deploy once with --force while the job is idle")
+
+
 def _show(argv, input=None):
     print(shlex.join(argv))
     if input is not None:
@@ -270,12 +300,13 @@ def pick_jobs(m, host, only):
 
 
 def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_secrets=False, dry_run=False,
-           runner=run):
+           force=False, runner=run):
     """Copy the repo (and lookout) to `host` and install the repo's jobs that run there (just those in `only`, when
     given). Jobs already installed on the host keep their on or off state; `start` says whether the ones added now
     start. A seed (a job's config or file) that the host already has isn't copied again unless `overwrite_files`,
-    which needs `only` once the repo is on the host. Every refusal that can be made here comes before the first
-    remote call. Returns 0."""
+    which needs `only` once the repo is on the host. A job of the repo whose `busy` command says it is mid-run stops
+    the deploy before anything is copied, unless `force`. Every other refusal that can be made here comes before
+    the first remote call. Returns 0."""
     from lookout import cli  # cli imports this module for the deploy command
     repo = Path(repo).resolve()
     m = manifest.load(repo)
@@ -304,7 +335,8 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
     ssh = ssh_command(target)
     payload = {"host": host, "peer": machine.name(), "jobs": [j.id for j in jobs], "start_new": start,
                "trees": trees, "seeds": every_seed, "secrets": {}, "update_secrets": update_secrets}
-    probe = ("probe", ssh + ["sh", "-s"], probe_script(target.workspace, remote_repo, seeds), True)
+    asks = () if force else _busy_commands(m, host)
+    probe = ("probe", ssh + ["sh", "-s"], probe_script(target.workspace, remote_repo, seeds, asks), True)
     receive = ssh + [f"cd {shlex.quote(remote_repo)} && exec .venv/bin/lookout _receive"]
 
     def steps(seeds_to_copy):
@@ -345,6 +377,7 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
     if found.get("linger") != "yes":
         user = found.get("user") or target.user
         raise DeployError(f"turn on lingering on {host}: sudo loginctl enable-linger {user}")
+    guard_busy(found["busy"], host)
     if overwrite_files and not only and found.get("repo") == "yes":
         raise DeployError("--overwrite-files needs --job, so it can't replace another job's live state")
     to_copy = seeds if overwrite_files else [seed for seed in seeds if seed not in found["have"]]
