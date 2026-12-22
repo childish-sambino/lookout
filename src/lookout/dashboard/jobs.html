@@ -67,6 +67,7 @@
 <div class="titlebar"><h1>Jobs</h1><span class="spacer"></span><span class="muted" id="updated"></span></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <main>
+  <div id="staged" role="status" aria-live="polite"></div>
   <table class="jobs">
     <thead><tr><th class="sw"><span class="sr">On or off</span></th><th class="job">Job</th><th>State</th><th class="sched">Schedule</th>
       <th class="last">Last activity</th><th class="acts"><span class="sr">Details</span></th></tr></thead>
@@ -449,10 +450,20 @@ function update(job) {
   if (!job.config_error) for (const s of job.sections) for (const f of s.fields) showValue(job, f);
 }
 
+// A deploy staged with `lookout deploy --when-idle`, waiting here for its repo's jobs to be idle: one line each.
+function showStaged(list) {
+  $("#staged").replaceChildren(...list.map((s) => {
+    const at = s.staged_at ? new Date(s.staged_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : null;
+    return el("p", { class: "note" + (s.failed ? " bad" : ""),
+                     text: `A deploy of ${s.repo} is staged${at ? ` (${at})` : ""}: ${s.state}` });
+  }));
+}
+
 async function tick() {
   try {
     const jobs = await fetch("/api/jobs").then((r) => r.json());
     jobs.forEach(render);
+    showStaged(await fetch("/api/staged").then((r) => r.json()));
     stamp();
   } catch (e) {
     $("#updated").textContent = "Can't reach the Jobs server";

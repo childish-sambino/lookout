@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-from lookout import agents, cli, launchd, manifest
+from lookout import agents, cli, launchd, machine, manifest, staged
 from lookout.dashboard import panels, registry, server
 from lookout.dashboard.registry import JobError, Sources
 from support import FIXTURE, REPO_NAME, RepoCase, pin
@@ -488,7 +488,7 @@ class Routes(DashboardCase):
         return status, json.loads(raw)
 
     def test_every_route_refuses_a_foreign_host(self):
-        for path in ("/", "/jobs", "/api/jobs", "/api/panels", "/static/ui.css"):
+        for path in ("/", "/jobs", "/api/jobs", "/api/panels", "/api/staged", "/static/ui.css"):
             self.assertEqual(self.ask("GET", path, host=f"evil.example:{self.port}")[0], 403, path)
 
     def test_posts_without_the_pages_header_get_403_and_never_reach_the_jobs(self):
@@ -504,6 +504,28 @@ class Routes(DashboardCase):
                                           headers={"X-Jobs": "1"})[0], 403, path)
             for mocked in (set_on, save_settings, power, cancel):
                 mocked.assert_not_called()
+
+    def test_a_staged_deploy_is_listed_with_what_it_waits_for_and_nothing_it_would_run(self):
+        with mock.patch.object(machine, "config_dir", return_value=self.dir / "config"):
+            self.assertEqual(json.loads(self.ask("GET", "/api/staged")[2]), [])
+            stage = {"id": "s1", "repo": "homeroom", "setup": ["uv pip install -e ../lookout"],
+                     "busy": [["duo", [".venv/bin/python", "busy.py"]]], "not_before": None,
+                     "staged_at": "2026-03-02T18:00:00Z", "waiting": "duo is busy",
+                     "payload": {"host": "server", "peer": "mac", "jobs": ["duo"], "start_new": True,
+                                 "trees": {"homeroom": ["jobs.toml"]}, "seeds": [], "secrets": {},
+                                 "update_secrets": False}}
+            staged._write(stage)
+            (self.dir / "config" / "staged" / "junk.json").write_text("not a stage")
+            status, _, raw = self.ask("GET", "/api/staged")
+            self.assertEqual((status, json.loads(raw)), (200, [
+                {"repo": "homeroom", "staged_at": "2026-03-02T18:00:00Z", "failed": False, "state": "duo is busy"}]))
+            staged._write(dict(stage, failed="setup failed (exit 1)"))
+            self.assertEqual(json.loads(self.ask("GET", "/api/staged")[2])[0],
+                             {"repo": "homeroom", "staged_at": "2026-03-02T18:00:00Z", "failed": True,
+                              "state": "failed: setup failed (exit 1)"})
+        page = self.ask("GET", "/jobs")[2].decode()
+        self.assertIn('id="staged"', page)
+        self.assertIn('fetch("/api/staged")', page)
 
     def test_the_old_dashboard_address_lands_on_the_jobs_page(self):
         status, location, _ = self.ask("GET", "/?w=maze")

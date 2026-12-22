@@ -134,16 +134,24 @@ def stage(request, workspace, now):
     return 0
 
 
-def pending():
-    """Every stage waiting here, by repo name. A file that isn't a stage is named in the log and left out."""
+def pending(warn=True):
+    """Every stage waiting here, by repo name. A file that isn't a stage is left out, and named in the log unless
+    `warn` is off."""
     found = {}
     for path in sorted(folder().glob("*.json")):
         stage = _read(path.stem) if machine.FOLDER.match(path.stem) else None
         if stage:
             found[path.stem] = stage
-        else:
+        elif warn:
             log.warning(f"{path.name} in {folder()} isn't a staged deploy this lookout can read")
     return found
+
+
+def summary():
+    """What the Jobs page shows of each stage here: its repo, when it was staged, what it is waiting for, and
+    whether it failed. Nothing of the payload or the commands it holds."""
+    return [{"repo": name, "staged_at": stage.get("staged_at"), "failed": bool(stage.get("failed")),
+             "state": _state(stage)} for name, stage in pending(warn=False).items()]
 
 
 def discard(repo, workspace):
@@ -162,13 +170,15 @@ def discard(repo, workspace):
 
 def describe(stage):
     """One line on a stage, for `lookout staged`."""
+    return f"{stage['repo']}: staged {stage.get('staged_at', 'at an unknown time')}, {_state(stage)}"
+
+
+def _state(stage):
     if stage.get("failed"):
-        state = f"failed: {stage['failed']}"
-    elif stage.get("applying"):
-        state = "being applied"
-    else:
-        state = stage.get("waiting") or "waiting for the next check"
-    return f"{stage['repo']}: staged {stage.get('staged_at', 'at an unknown time')}, {state}"
+        return f"failed: {stage['failed']}"
+    if stage.get("applying"):
+        return "being applied"
+    return stage.get("waiting") or "waiting for the next check"
 
 
 def _busy(stage, repo, runner):

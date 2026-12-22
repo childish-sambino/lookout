@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
-from lookout import machine
+from lookout import machine, staged
 from lookout.agents import JobError
 from lookout.dashboard import panels, registry
 from lookout.dashboard.registry import Sources
@@ -96,6 +96,8 @@ def make_handler(sources, port=PORT, runner=None, allowed=()):
                     self.send(found[0], found[1]) if found else self.send("not found", "text/plain", 404)
                 elif path == "/api/jobs":
                     self.send(json.dumps(registry.all_status(sources, runner)), "application/json")
+                elif path == "/api/staged":
+                    self.send(json.dumps(staged.summary()), "application/json")
                 elif path == "/api/panels":
                     self.send(json.dumps([panels.status(p) for p in registry.all_panels(sources)]), "application/json")
                 else:
