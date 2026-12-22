@@ -26,6 +26,7 @@ Options:
                        default 2G, and 0 skips swap
   --reboot-time HH:MM  when unattended-upgrades may reboot for an update; default 03:30
   --chromium           also install the system libraries Playwright's Chromium needs
+  --cloudflared        also install cloudflared from Cloudflare's apt repository, for a tunnel run as a job
   --no-harden          skip the ssh and firewall changes
   -h, --help           show this help
 EOF
@@ -48,6 +49,7 @@ TIMEZONE=""
 SWAP_SIZE="2G"
 REBOOT_TIME="03:30"
 CHROMIUM=0
+CLOUDFLARED=0
 HARDEN=1
 
 parse_args() {
@@ -68,6 +70,10 @@ parse_args() {
         ;;
       --chromium)
         CHROMIUM=1
+        shift
+        ;;
+      --cloudflared)
+        CLOUDFLARED=1
         shift
         ;;
       --no-harden)
@@ -339,6 +345,27 @@ step_chromium() {
   say "chromium: system libraries installed (log: $LOG_DIR/chromium-deps.log)"
 }
 
+step_cloudflared() {
+  [ "$CLOUDFLARED" = 1 ] || return 0
+  if [ -x /usr/bin/cloudflared ]; then
+    say "cloudflared: already installed ($(/usr/bin/cloudflared --version | awk '{ print $3 }'))"
+    return
+  fi
+  # Only the binary. The tunnel runs as a job, with its token a job secret that `lookout deploy` sends.
+  local keyring=/usr/share/keyrings/cloudflare-main.gpg tmp
+  tmp=$(mktemp)
+  run_logged cloudflared-key curl -fsSL -o "$tmp" https://pkg.cloudflare.com/cloudflare-main.gpg
+  [ -s "$tmp" ] || die "Cloudflare's signing key came back empty (see $LOG_DIR/cloudflared-key.log)"
+  sudo install -m 0644 "$tmp" "$keyring" </dev/null
+  rm -f "$tmp"
+  put_file /etc/apt/sources.list.d/cloudflared.list \
+    "deb [signed-by=$keyring] https://pkg.cloudflare.com/cloudflared any main"
+  run_logged cloudflared-update sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 update
+  run_logged cloudflared-install sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y cloudflared
+  [ -x /usr/bin/cloudflared ] || die "apt installed cloudflared but /usr/bin/cloudflared isn't there (see $LOG_DIR/cloudflared-install.log)"
+  say "cloudflared: installed ($(/usr/bin/cloudflared --version | awk '{ print $3 }'))"
+}
+
 summary() {
   local swap tz ufw reboot password
   swap=$(swapon --noheadings --show=NAME,SIZE | awk '{print $1 " " $2}' | paste -sd, -)
@@ -380,6 +407,7 @@ main() {
     say "ssh and firewall: skipped (--no-harden)"
   fi
   step_chromium
+  step_cloudflared
   summary
 }
 

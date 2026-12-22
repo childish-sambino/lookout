@@ -52,6 +52,7 @@ group = "Houses"                   # optional; a heading of its own for this job
 about = "..."                      # optional, shown on the Jobs page
 push_app = "my-app"                # optional; Pushover app for the job's pushes and crash pushes (none = shared "jobs")
 preflight = ["{python}", "-I", "scripts/x.py", "preflight"]  # optional; run from the repo before anything stops
+busy = ["{python}", "-I", "scripts/x.py", "busy"]  # optional; exits 0 while a deploy mustn't restart the job
 config = "data/x/config.json"      # optional; the JSON file the settings edit (repo-relative, no "..")
 logs = ["tmp/x/poll.log"]          # optional; logs shown on the page (default: every agent's log)
 activity = "Polled"                # optional; label for the last-activity column (default "Logged")
@@ -97,7 +98,7 @@ hosts = ["mac"]                    # optional; the machines whose Jobs page show
 Placeholders work in every string: `{repo}` (the resolved repo path), `{python}`, and `{home}`. Write `{{` and `}}`
 for a literal brace; any other name is an error. A relative `command[0]`, `log`, `cwd`, `config`, `logs`, or a panel's
 `command[0]` and `log` resolves against the repo. Other command items are passed as written, since the agent's
-WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, each `after_off` command, and a panel's
+WorkingDirectory is its `cwd`. `command[0]` (and the first item of `preflight`, `busy`, each `after_off` command, and a panel's
 `command`) must be a path, not a bare command name, so launchd and systemd never depend on their PATH to find it.
 
 Unknown keys are errors, which catches typos. So are duplicate labels, a `config`, `logs`, or `files` path that is
@@ -270,6 +271,7 @@ was already done, and a second run changes nothing. Apt and installer output goe
 | `--swap SIZE` | the swapfile size when the machine has no active swap (default `2G`; `0` skips swap) |
 | `--reboot-time HH:MM` | when unattended upgrades may reboot (default `03:30`) |
 | `--chromium` | also installs the system libraries Playwright's Chromium needs |
+| `--cloudflared` | also installs `cloudflared` from Cloudflare's apt repository, for [a tunnel run as a job](docs/server.md#publishing-the-jobs-page-behind-a-sign-in) |
 | `--no-harden` | skips the ssh and firewall changes |
 
 By hand, the rest of the setup is, in this order (the secrets go in after the venv exists, since `lookout secret set` runs from it):
@@ -364,12 +366,15 @@ Secret values are read only after every refusal has passed, travel only on that 
 line or in any output. Personal data never travels with the code: `data/`, `.venv/`, `tmp/`, and anything gitignored
 stay where they are, except the config and `files` a job names.
 
+A deploy stops and starts every job it installs, and replaces the code under the rest of the repo's jobs. A job that runs for hours (a session that lasts the trading day, say) can refuse that with a `busy` command in jobs.toml. Before anything is copied, deploy runs it on the target, in the repo's copy there, for every job of the repo that has one, whichever jobs are being deployed. Exit 0 means the job is mid-run, and the deploy stops with the command's last line as the reason. Exit 1 means it may be restarted. Any other exit also stops the deploy, since it couldn't tell; that happens once when the copy on the target predates the command, and `--force` while the job is idle gets past it.
+
 | Flag | Does |
 | --- | --- |
 | `--job ID` | deploys only that job and its seeds and secrets (repeatable) |
 | `--off` | installs the jobs added now off, and skips the on-here check; jobs already installed there keep their state |
 | `--overwrite-files` | replaces the target's copy of the deployed jobs' `config` and `files`; needs `--job` once the repo is on the target, so it replaces only the named jobs' files (a file another job also lists included) |
 | `--update-secrets` | replaces secrets the target already has |
+| `--force` | skips the jobs' `busy` commands |
 | `--dry-run` | prints every command, with secret values hidden, and runs none |
 
 The target needs a user with `sudo loginctl enable-linger <user>` done once, [uv](https://docs.astral.sh/uv/) and
@@ -400,7 +405,7 @@ directory that has a `jobs.toml`.
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists or units |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
 | `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names (on macOS, the Keychain's) |
-| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
+| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--force] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 | `lookout heartbeat [--dry-run]` | pings the `healthcheck-url` secret's URL with this machine's state; see [Dead-man check](#dead-man-check) |

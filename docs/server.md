@@ -54,6 +54,8 @@ README's [steps for moving a job](../README.md#deploying-to-another-machine) are
   when they match.
 - `--overwrite-files` replaces the server's state with the deploying machine's copy, so it needs `--job` once the repo
   is on the server, to keep it from replacing other jobs' live state.
+- A deploy restarts the jobs it installs. Give a job that runs for hours a `busy` command (in the README), so a
+  deploy in the middle of its run is refused.
 - Once a job has moved, the old machine's copy of its `data/` goes stale. Anything that reads that data on the old
   machine (a script, a notebook, an assistant session) should read the server's copy or a backup instead.
 
@@ -170,9 +172,26 @@ Set it up in this order, so nothing is public before the sign-in exists:
    people who may sign in. Under authentication, turn off accepting all identity providers, pick Google, and turn on
    instant authentication so people go straight to Google. A session of a week or a month saves signing in every
    day.
-3. **The tunnel.** Create a Cloudflare tunnel and install `cloudflared` from Cloudflare's apt repository on the
-   server with `sudo cloudflared service install <token>`. It runs as a system service and keeps the token in
-   `/etc/cloudflared/token`.
+3. **The tunnel.** Create a Cloudflare tunnel and store its token on the deploying machine as the secret
+   `cloudflare-tunnel-token`. Install `cloudflared` on the server with the bootstrap script's `--cloudflared`, and
+   run it as a job, so a deploy sends the token and the tunnel comes back with everything else:
+
+   ```toml
+   [jobs.tunnel]
+   title = "Cloudflare tunnel"
+   hidden = true        # a switch on the page would cut off the page it's on
+   hosts = ["server"]
+   secrets = ["cloudflare-tunnel-token"]
+
+   [[jobs.tunnel.agents]]
+   name = "tunnel"
+   command = ["/usr/bin/cloudflared", "--no-autoupdate", "tunnel", "run", "--token-file",
+              "{home}/.config/lookout/secrets/cloudflare-tunnel-token"]
+   keep_alive = true
+   log = "tmp/tunnel.log"
+   ```
+
+   Put it in the same repo as the Jobs page. `lookout off tunnel` on the server stops it.
 4. **Routes.** On the tunnel, add a published application per hostname pointing at the local service
    (`http://localhost:8765` for the Jobs page). Cloudflare creates the DNS records.
 5. **The page's host check.** The page answers only to names it knows. Add the hostname to the server's
@@ -212,13 +231,14 @@ Everything in git comes back with a deploy. These live only on the server or on 
 | `[serve] allowed_hosts` | the same file | by hand |
 | Job state and config | each repo's `data/` | the Drive backup |
 | rclone's Drive token | `~/.config/rclone/rclone.conf` | your saved copy, or sign in again |
-| The tunnel token | `/etc/cloudflared/token` | the tunnel's page in the Cloudflare dashboard |
+| The tunnel token | `~/.config/lookout/secrets`, with the other job secrets | `lookout deploy` copies it |
 
 The order:
 
-1. Create the server with your deploy key's public half and run the bootstrap script.
+1. Create the server with your deploy key's public half and run the bootstrap script, with `--cloudflared` when a
+   tunnel job publishes the dashboards.
 2. Install rclone, put back `rclone.conf`, and restore each repo's `data/` from Drive. Doing this before the deploy
    means the deploy finds the state already there and leaves it alone.
 3. `lookout deploy server --off` for each repo, so nothing starts before you've looked.
-4. Add `[serve] allowed_hosts`, then install `cloudflared` with the tunnel's token.
-5. `lookout on` each job, check the Jobs page through its public address, and watch for the next heartbeat.
+4. Add `[serve] allowed_hosts`.
+5. `lookout on` each job, the tunnel included, check the Jobs page through its public address, and watch for the next heartbeat.
