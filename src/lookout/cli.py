@@ -7,6 +7,7 @@
     .venv/bin/lookout uninstall JOB         stop the job's agents and remove their units
     .venv/bin/lookout on JOB | off JOB      switch an installed job's agents on or off
     .venv/bin/lookout deploy HOST           copy the repo and lookout to HOST and install its jobs there
+    .venv/bin/lookout staged [HOST]         the deploys staged here, or on HOST, and what each waits for
                                             (--job ID, --off, --overwrite-files, --update-secrets, --force,
                                             --allow-dirty, --dry-run)
     .venv/bin/lookout secret set NAME       store a secret in ~/.config/lookout/secrets (Linux; the value is
@@ -21,12 +22,15 @@ at or above the working directory that has a jobs.toml.
 """
 
 import argparse
+import datetime
 import getpass
 import json
+import shlex
 import sys
+import time
 from pathlib import Path
 
-from lookout import agents, deploy, heartbeat, joblog, keychain, machine, manifest, push
+from lookout import agents, deploy, heartbeat, joblog, keychain, machine, manifest, push, staged
 from lookout.dashboard import server
 
 log = joblog.get("cli")
@@ -205,11 +209,59 @@ def cmd_secret_list(args):
     return 0
 
 
+def not_before(clock, now=None):
+    """The next time this machine's clock reads HH:MM, as the UTC stamp a stage carries. `now` is a local time
+    without a zone; the local zone's rules for the day in question apply, so a clock change in between is right."""
+    now = now or datetime.datetime.now()
+    try:
+        hour, minute = (int(part) for part in clock.split(":"))
+        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except ValueError:
+        raise deploy.DeployError(f"--not-before takes a local time as HH:MM, not {clock!r}") from None
+    if at <= now:
+        at += datetime.timedelta(days=1)
+    return time.strftime(staged.STAMP, time.gmtime(time.mktime(at.timetuple())))
+
+
 def cmd_deploy(args):
     return deploy.deploy(args.repo or manifest.find_repo(), args.host, only=args.job, start=not args.off,
                          overwrite_files=args.overwrite_files, update_secrets=args.update_secrets,
                          dry_run=args.dry_run, force=args.force,
-                         allow_dirty=args.allow_dirty)
+                         allow_dirty=args.allow_dirty, when_idle=args.when_idle or args.not_before is not None,
+                         not_before=not_before(args.not_before) if args.not_before is not None else None)
+
+
+def cmd_stage(args):
+    try:
+        request = json.load(sys.stdin)
+    except ValueError:
+        raise deploy.DeployError("bad staged deploy") from None
+    return staged.stage(request, deploy.lookout_root().parent, datetime.datetime.now(datetime.timezone.utc))
+
+
+def cmd_apply_staged(args):
+    staged.apply_all(deploy.lookout_root().parent, datetime.datetime.now(datetime.timezone.utc))
+    return 0
+
+
+def cmd_staged(args):
+    if args.host:
+        target = machine.target(args.host)
+        repo = (args.repo or manifest.find_repo()).resolve().name
+        remote = f"cd {shlex.quote(deploy.remote_dir(target, repo))} && exec .venv/bin/lookout staged"
+        if args.cancel:
+            remote += f" --cancel {shlex.quote(args.cancel)}"
+        return deploy.run(deploy.ssh_command(target) + [remote]).returncode
+    if args.cancel:
+        had = staged.discard(args.cancel, deploy.lookout_root().parent)
+        print(f"dropped the deploy staged for {args.cancel}" if had else f"nothing is staged for {args.cancel}")
+        return 0
+    found = staged.pending()
+    for stage in found.values():
+        print(staged.describe(stage))
+    if not found:
+        print("nothing is staged")
+    return 0
 
 
 def cmd_receive(args):
@@ -256,8 +308,21 @@ def build_parser():
                    help="deploy even when the repo or the lookout clone has uncommitted changes to tracked files")
     p.add_argument("--force", action="store_true",
                    help="deploy without asking the jobs' `busy` commands, even if that cuts one off mid-run")
+    p.add_argument("--when-idle", action="store_true",
+                   help="copy the code beside the live folders and let the target apply it once none of the repo's "
+                        "jobs is busy, so this machine doesn't have to wait")
+    p.add_argument("--not-before", metavar="HH:MM",
+                   help="with --when-idle (which it implies), don't apply before the next time the local clock "
+                        "reads this")
     p.add_argument("--dry-run", action="store_true", help="print the commands without running any (secrets hidden)")
     p.set_defaults(run=cmd_deploy)
+    p = sub.add_parser("staged", parents=[common], help="the deploys staged on this machine, or on a host, and what "
+                                                         "each is waiting for")
+    p.add_argument("host", nargs="?", help="a [hosts.<name>] in ~/.config/lookout/config.toml")
+    p.add_argument("--cancel", metavar="REPO", help="drop the deploy staged for this repo")
+    p.set_defaults(run=cmd_staged)
+    sub.add_parser("apply-staged", help="apply every staged deploy whose jobs are idle; a timer on the target runs "
+                                        "this").set_defaults(run=cmd_apply_staged)
     secret = sub.add_parser("secret", help="store and list secrets (stored in ~/.config/lookout/secrets on Linux)")
     secret_sub = secret.add_subparsers(dest="secret_command", required=True)
     p = secret_sub.add_parser("set", help="store a secret, prompting for its value or reading it from stdin")
@@ -281,11 +346,11 @@ def main(argv=None):
         return server.main(argv[1:])
     if argv and argv[0] == "heartbeat":
         return heartbeat.main(argv[1:])
-    if argv and argv[0] == "_receive":  # the target's half of a deploy; kept out of --help
-        receiver = argparse.ArgumentParser(prog="lookout _receive")
+    if argv and argv[0] in ("_receive", "_stage"):  # the target's half of a deploy; kept out of --help
+        receiver = argparse.ArgumentParser(prog=f"lookout {argv[0]}")
         receiver.add_argument("--repo", type=Path)
         args = receiver.parse_args(argv[1:])
-        args.run = cmd_receive
+        args.run = cmd_receive if argv[0] == "_receive" else cmd_stage
     else:
         parser = build_parser()
         args = parser.parse_args(argv)

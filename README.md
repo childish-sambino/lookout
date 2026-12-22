@@ -379,7 +379,33 @@ Deploy copies the working tree, not the last commit. So it refuses when the repo
 | `--update-secrets` | replaces secrets the target already has |
 | `--force` | skips the jobs' `busy` commands |
 | `--allow-dirty` | deploys even with uncommitted changes to tracked files |
+| `--when-idle` | stages the deploy: copies now, and the target applies it once the repo's jobs are idle (below) |
+| `--not-before HH:MM` | with `--when-idle`, which it implies: not before the next time the local clock reads this |
 | `--dry-run` | prints every command, with secret values hidden, and runs none |
+
+### Staging a deploy for later
+
+A job that is busy refuses a deploy, and waiting for it means keeping the deploying machine awake. `lookout deploy HOST --when-idle` splits the deploy in two so that machine can leave. It makes every check a deploy makes, copies the code to a folder of its own under `.staged/<repo>/` in the target's workspace, beside the live folders, stores any new secrets, seeds the files the target lacks, and hands the target the rest: the job list, the setup commands, and the jobs' `busy` commands. Nothing that is running is touched.
+
+The target applies it. A job there runs `lookout apply-staged` every minute. Once none of the repo's `busy` commands says its job is mid-run (and the time has come, with `--not-before`), it copies the staged code over the live folders, runs the setup, and installs the jobs, which is how every deploy ends. It pushes through the jobs app when a stage is applied and when one fails. A stage that fails, or is cut off partway by a crash or a reboot, is kept, marked, pushed, and not tried again. A `busy` command that exits with anything but 0 or 1, or doesn't answer in a minute, is no answer: the stage waits, and a push says it is stuck. If another repo's deploy brought a newer lookout after the stage was made, the stage's older copy of lookout is left out.
+
+`lookout staged HOST` lists what is staged there and what each is waiting for, and `lookout staged HOST --cancel REPO` drops one. A newer stage of a repo replaces the older, and an ordinary deploy drops what is staged before it copies anything. While a stage is being applied, which takes seconds, a deploy or another stage of that repo is refused. A repo's first deploy can't be staged, and neither can `--overwrite-files`, `--force`, or the repo that holds the job below: applying it would stop the job that is applying it.
+
+The target needs the timer once. Give one repo that is deployed there a job like this, and deploy that repo the ordinary way, always:
+
+```toml
+[jobs.staged-deploys]
+title = "Staged deploys"
+about = "Applies a deploy staged with --when-idle once the repo's jobs are idle."
+hidden = true
+hosts = ["server"]
+
+[[jobs.staged-deploys.agents]]
+name = "staged-deploys"
+command = ["{python}", "-I", "-m", "lookout", "apply-staged"]
+interval = 60
+log = "tmp/staged-deploys.log"
+```
 
 The target needs a user with `sudo loginctl enable-linger <user>` done once, [uv](https://docs.astral.sh/uv/) and
 `rsync` installed (the [bootstrap script](#running-on-linux) does all three), and the public half of the deploy key in `~/.ssh/authorized_keys`. Deploy calls the `ssh` binary
@@ -409,7 +435,9 @@ directory that has a `jobs.toml`.
 | `lookout uninstall JOB` | stops the agents (last listed first) and removes their plists or units |
 | `lookout on JOB`, `lookout off JOB` | switches an installed job's agents; off survives a restart |
 | `lookout secret set NAME`, `lookout secret list [PREFIX]` | stores a secret in `~/.config/lookout/secrets` (Linux; on macOS use `security`), prompting for the value or reading it from stdin; lists the stored names (on macOS, the Keychain's) |
-| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--force] [--allow-dirty] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
+| `lookout deploy HOST [--job ID] [--off] [--overwrite-files] [--update-secrets] [--force] [--allow-dirty] [--when-idle] [--not-before HH:MM] [--dry-run]` | copies the repo and lookout to HOST and installs its jobs there; see [Deploying to another machine](#deploying-to-another-machine) |
+| `lookout staged [HOST] [--cancel REPO]` | lists the deploys staged on this machine, or on HOST, and what each waits for; `--cancel` drops one |
+| `lookout apply-staged` | applies every staged deploy whose jobs are idle; a timer on the target runs it (see [Staging a deploy for later](#staging-a-deploy-for-later)) |
 | `lookout serve --scan DIR [--repo DIR] [--port N]` | serves [the Jobs page](#the-jobs-page) |
 | `lookout push --title T --message M --app NAME` | sends a push; `--dry-run` prints what would go |
 | `lookout heartbeat [--dry-run]` | pings the `healthcheck-url` secret's URL with this machine's state; see [Dead-man check](#dead-man-check) |

@@ -15,10 +15,12 @@ Standard library only, and Python 3.9 compatible.
 
 import json
 import os
+import secrets
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path, PurePosixPath
 
 import lookout
@@ -101,11 +103,13 @@ def remote_dir(target, folder):
     return f"{target.workspace}/{folder}"
 
 
-def probe_script(workspace, remote_repo=None, seeds=(), busy=()):
+def probe_script(workspace, remote_repo=None, seeds=(), busy=(), stage=None):
     """A POSIX sh script that prints what the target has: its OS, uv, rsync, lingering, and user, `repo=yes` when the
     repo's folder is already there, and `have=<path>` for each seed that already exists. For each (job id, command)
     in `busy` it runs the command in the repo, when the repo is there, and prints `busy=<id> <exit code> <the last
-    line it wrote>`. It then makes the workspace folder."""
+    line it wrote>`. When the repo has a staged deploy waiting it prints `staged=yes`, and `applying=yes` when that
+    one is being applied right now. It then makes the workspace folder, and the `stage` folder when one is named,
+    where a staged deploy's copies go."""
     lines = [REMOTE_PATH,
              'echo "os=$(uname -s)"',
              'echo "uv=$(command -v uv || true)"',
@@ -121,8 +125,18 @@ def probe_script(workspace, remote_repo=None, seeds=(), busy=()):
             lines.append(f"if test -d {shlex.quote(remote_repo)}; then "
                          f"out=$(cd {shlex.quote(remote_repo)} && {shlex.join(argv)} 2>&1 </dev/null); "
                          f'echo "busy={job_id} $? $(printf \'%s\\n\' "$out" | tail -n 1)"; fi')
+        lines.append(f'f={_staged_file(remote_repo)}; if test -e "$f"; then echo "staged=yes"; '
+                     'grep -q \'"applying"\' "$f" && ! grep -q \'"failed"\' "$f" && echo "applying=yes"; fi; true')
     lines.append(f"mkdir -p {shlex.quote(workspace)}")
+    if stage:
+        lines.append(f"mkdir -p {shlex.quote(stage)}")
     return "\n".join(lines) + "\n"
+
+
+def _staged_file(remote_repo):
+    """The target's file for the repo's staged deploy, for a shell to expand. A repo's folder name has no character
+    a shell reads."""
+    return f'"$HOME/.config/lookout/staged/{PurePosixPath(remote_repo).name}.json"'
 
 
 def setup_script(remote_repo, commands):
@@ -316,15 +330,24 @@ def pick_jobs(m, host, only):
 
 
 def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_secrets=False, dry_run=False,
-           force=False, allow_dirty=False, runner=run):
+           force=False, allow_dirty=False, when_idle=False, not_before=None, stage_id=None, runner=run):
     """Copy the repo (and lookout) to `host` and install the repo's jobs that run there (just those in `only`, when
     given). Jobs already installed on the host keep their on or off state; `start` says whether the ones added now
     start. A seed (a job's config or file) that the host already has isn't copied again unless `overwrite_files`,
     which needs `only` once the repo is on the host. A job of the repo whose `busy` command says it is mid-run stops
     the deploy before anything is copied, unless `force`, and so do uncommitted changes to tracked files in the
     repo or the lookout clone, unless `allow_dirty`. Every other refusal that can be made here comes before
-    the first remote call. Returns 0."""
-    from lookout import cli  # cli imports this module for the deploy command
+    the first remote call. Returns 0.
+
+    With `when_idle` nothing running is touched: the code is copied beside the live folders and the host applies
+    it itself once none of the repo's jobs is busy, and not before `not_before` (a UTC "YYYY-MM-DDTHH:MM:SSZ")
+    when that is given. See staged.py."""
+    from lookout import cli, staged  # both import this module
+    if when_idle and overwrite_files:
+        raise DeployError("--overwrite-files replaces a job's live state, so it can't be staged; deploy it directly "
+                          "while the job is idle")
+    if when_idle and force:
+        raise DeployError("--force restarts a busy job now and --when-idle waits for it; pick one")
     repo = Path(repo).resolve()
     m = manifest.load(repo)
     if manifest.is_worktree(m.repo):
@@ -336,6 +359,11 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
             raise DeployError(f"{folder!r} can't be a folder on {host}: use letters, digits, dots, underscores, "
                               "and hyphens, not starting with a hyphen")
     jobs = pick_jobs(m, host, list(only))
+    if when_idle:
+        for job in m.jobs.values():
+            if machine.runs_on(job.hosts, host) and any(staged.AGENT in agent.command for agent in job.agents):
+                raise DeployError(f"{job.id} is the job that applies staged deploys on {host}, and applying its own "
+                                  f"repo would stop it partway; deploy {m.repo.name} without --when-idle")
     errors, warnings = cli.check(m)
     for line in warnings:
         log.warning(line)
@@ -354,19 +382,29 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
     ssh = ssh_command(target)
     payload = {"host": host, "peer": machine.name(), "jobs": [j.id for j in jobs], "start_new": start,
                "trees": trees, "seeds": every_seed, "secrets": {}, "update_secrets": update_secrets}
-    asks = () if force else _busy_commands(m, host)
-    probe = ("probe", ssh + ["sh", "-s"], probe_script(target.workspace, remote_repo, seeds, asks), True)
-    receive = ssh + [f"cd {shlex.quote(remote_repo)} && exec .venv/bin/lookout _receive"]
+    asks = () if force or when_idle else _busy_commands(m, host)
+    stage_id = stage_id or time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)
+    staging = f"{target.workspace}/{staged.TREES}/{m.repo.name}/{stage_id}" if when_idle else None
+    probe = ("probe", ssh + ["sh", "-s"], probe_script(target.workspace, remote_repo, seeds, asks, staging), True)
+    receive = ssh + [f"cd {shlex.quote(remote_repo)} && exec .venv/bin/lookout {'_stage' if when_idle else '_receive'}"]
+    request = {"id": stage_id, "payload": payload, "repo": m.repo.name, "setup": list(setup),
+               "busy": [[job_id, argv] for job_id, argv in _busy_commands(m, host)], "not_before": not_before}
 
-    def steps(seeds_to_copy):
+    def steps(seeds_to_copy, drop_staged=False):
         found = []
+        if drop_staged:  # this deploy is newer than what is staged, which must not be applied over it
+            found.append(("dropping the staged deploy", ssh + [
+                f"rm -f {_staged_file(remote_repo)} && "
+                f"rm -rf {shlex.quote(target.workspace + '/' + staged.TREES + '/' + m.repo.name)}"], None))
         for folder, root in ((clone.name, clone), (m.repo.name, m.repo)):
-            argv, text = rsync_tree(target, root, remote_dir(target, folder), trees[folder])
+            argv, text = rsync_tree(target, root, f"{staging}/{folder}" if when_idle else remote_dir(target, folder),
+                                    trees[folder])
             found.append((f"copying {folder}", argv, text))
         if seeds_to_copy:
             argv, text = rsync_seed(target, m.repo, remote_repo, seeds_to_copy, overwrite_files)
             found.append(("seeding files", argv, text))
-        found.append(("setup", ssh + ["sh", "-s"], setup_script(remote_repo, setup)))
+        if not when_idle:  # a staged deploy's setup runs on the host, when it is applied
+            found.append(("setup", ssh + ["sh", "-s"], setup_script(remote_repo, setup)))
         return found
 
     if dry_run:
@@ -376,7 +414,7 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
             _show(argv, f"({len(text.splitlines())} file names)" if label.startswith("copying ") else text)
         shown = dict(payload, secrets={n: HIDDEN for n in secret_names}, trees={t: f"{len(f)} files"
                                                                                 for t, f in trees.items()})
-        _show(receive, json.dumps(shown, indent=2))
+        _show(receive, json.dumps(dict(request, payload=shown) if when_idle else shown, indent=2))
         return 0
 
     def must(label, result):
@@ -397,17 +435,29 @@ def deploy(repo, host, *, only=(), start=True, overwrite_files=False, update_sec
         user = found.get("user") or target.user
         raise DeployError(f"turn on lingering on {host}: sudo loginctl enable-linger {user}")
     guard_busy(found["busy"], host)
+    if found.get("applying") == "yes":
+        raise DeployError(f"a staged deploy of {m.repo.name} is being applied on {host} right now; try again in a "
+                          "minute")
+    if when_idle and found.get("repo") != "yes":
+        raise DeployError(f"{m.repo.name} isn't on {host} yet, and a first deploy can't be staged; deploy it directly")
     if overwrite_files and not only and found.get("repo") == "yes":
         raise DeployError("--overwrite-files needs --job, so it can't replace another job's live state")
     to_copy = seeds if overwrite_files else [seed for seed in seeds if seed not in found["have"]]
 
-    for label, argv, text in steps(to_copy):
+    for label, argv, text in steps(to_copy, drop_staged=not when_idle and found.get("staged") == "yes"):
         if label.startswith("copying "):
             print(f"{label} ({len(trees[label[len('copying '):]])} files)")
         else:
             print(label)
         must(label, runner(argv, input=text))
     payload["secrets"] = {name: keychain.secret(name) for name in secret_names}  # read only now, and sent on stdin
+    if when_idle:
+        result = runner(receive, input=json.dumps(request))
+        if result.returncode != 0:
+            raise DeployError(f"staging failed on {host} (exit {result.returncode}). If the lookout there predates "
+                              "staged deploys, deploy once without --when-idle while the jobs are idle")
+        print(f"staged {m.repo.name} on {host}; `lookout staged {host}` shows it")
+        return 0
     must("receive", runner(receive, input=json.dumps(payload)))
     print(f"deployed {m.repo.name} to {host}")
     return 0
@@ -483,6 +533,20 @@ def prune(workspace, tree, files, protect=()):
     return removed
 
 
+def store_secrets(payload):
+    """Store a payload's secrets, keeping any this machine already has unless the payload says to replace them."""
+    stored, kept = [], []
+    for name in sorted(payload["secrets"]):
+        if keychain.exists(name) and not payload["update_secrets"]:
+            kept.append(name)
+        else:
+            keychain.store(name, payload["secrets"][name])
+            stored.append(name)
+    if stored or kept:
+        print("secrets: " + "; ".join(part for part in (f"stored {', '.join(stored)}" if stored else "",
+                                                        f"kept {', '.join(kept)}" if kept else "") if part))
+
+
 def receive(payload, repo):
     """The target's half of a deploy: name the machine, prune, store the secrets, and install the jobs. Returns 1
     when a job failed to install, else 0."""
@@ -498,16 +562,10 @@ def receive(payload, repo):
         removed = prune(repo.parent, tree, files, payload["seeds"] if tree == repo.name else ())
         if removed:
             print(f"pruned {removed} file{'s' if removed != 1 else ''} from {tree}")
-    stored, kept = [], []
-    for name in sorted(payload["secrets"]):
-        if keychain.exists(name) and not payload["update_secrets"]:
-            kept.append(name)
-        else:
-            keychain.store(name, payload["secrets"][name])
-            stored.append(name)
-    if stored or kept:
-        print("secrets: " + "; ".join(part for part in (f"stored {', '.join(stored)}" if stored else "",
-                                                        f"kept {', '.join(kept)}" if kept else "") if part))
+    from lookout import staged  # it imports this module
+    if staged.discard(repo.name, repo.parent):  # this deploy is newer than anything staged for the repo
+        print(f"dropped the deploy that was staged for {repo.name}")
+    store_secrets(payload)
     m = manifest.load(repo)
     failed = False
     for job_id in payload["jobs"]:

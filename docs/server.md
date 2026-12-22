@@ -55,7 +55,8 @@ README's [steps for moving a job](../README.md#deploying-to-another-machine) are
 - `--overwrite-files` replaces the server's state with the deploying machine's copy, so it needs `--job` once the repo
   is on the server, to keep it from replacing other jobs' live state.
 - A deploy restarts the jobs it installs. Give a job that runs for hours a `busy` command (in the README), so a
-  deploy in the middle of its run is refused.
+  deploy in the middle of its run is refused. To deploy without waiting for it, stage the deploy with `--when-idle`, and
+  the server applies it when the job is done (the README's "Staging a deploy for later").
 - Once a job has moved, the old machine's copy of its `data/` goes stale. Anything that reads that data on the old
   machine (a script, a notebook, an assistant session) should read the server's copy or a backup instead.
 
